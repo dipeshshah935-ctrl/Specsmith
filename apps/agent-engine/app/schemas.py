@@ -101,6 +101,8 @@ class RequirementAnalystOutput(StrictContractModel):
     glossary: List[GlossaryTerm] = Field(default_factory=list)
     actors: List[Actor] = Field(default_factory=list)
     requirements: List[Requirement] = Field(default_factory=list)
+    assumptions: List[str] = Field(default_factory=list)
+    clarifying_questions: List[str] = Field(default_factory=list)
 
 
 # =====================================================================
@@ -272,6 +274,8 @@ class ProjectBlueprintState(StrictContractModel):
     glossary: List[GlossaryTerm] = Field(default_factory=list)
     actors: List[Actor] = Field(default_factory=list)
     requirements: List[Requirement] = Field(default_factory=list)
+    assumptions: List[str] = Field(default_factory=list)
+    clarifying_questions: List[str] = Field(default_factory=list)
     features: List[Feature] = Field(default_factory=list)
     database_entities: List[DatabaseEntity] = Field(default_factory=list)
     endpoints: List[EndpointSpec] = Field(default_factory=list)

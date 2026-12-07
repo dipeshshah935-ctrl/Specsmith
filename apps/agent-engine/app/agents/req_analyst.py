@@ -21,6 +21,9 @@ Given the product concept, domain constraints, and optional revision notes:
    - Every requirement must link its actor_id to an existing ACT-* identifier.
    - Acceptance criteria must be quantifiable and verifiable (never use vague adjectives like 'fast' or 'intuitive' without measurable limits).
    - If selective revision notes and stale IDs are provided, regenerate only the stale requirements while preserving untouched requirements.
+4. Clarification Loop (Assumptions & Clarifying Questions):
+   - When the user's prompt is underspecified, emit explicit `assumptions` you made to fill gaps AND 2-4 targeted `clarifying_questions` for the human reviewer.
+   - When `human_feedback_notes` answers previous clarifying questions or resolves assumptions, incorporate those answers into the updated requirements/glossary/actors, update `assumptions` accordingly, and clear resolved items from `clarifying_questions`.
 """
 
 
@@ -102,10 +105,25 @@ def _mock_requirement_analyst(payload: Dict[str, Any]) -> RequirementAnalystOutp
                 revised_requirements.append(req)
         requirements = revised_requirements
 
+    if feedback:
+        assumptions = [f"Resolved per human feedback: {feedback}"]
+        clarifying_questions: List[str] = []
+    else:
+        assumptions = [
+            "Single-tenant workspace isolation with role-based access control is assumed unless multi-tenancy is specified.",
+            "Standard email notification delivery within 5 seconds is assumed for asynchronous order confirmations.",
+        ]
+        clarifying_questions = [
+            "Should Admin and Customer accounts require hardware MFA or TOTP two-factor authentication?",
+            "What payment providers and currency settlement rules must be supported for orders?",
+        ]
+
     return RequirementAnalystOutput(
         glossary=glossary,
         actors=actors,
         requirements=requirements,
+        assumptions=assumptions,
+        clarifying_questions=clarifying_questions,
     )
 
 
@@ -126,6 +144,8 @@ def run_requirement_analyst(
         "existing_glossary": [g.model_dump() for g in state.glossary],
         "existing_actors": [a.model_dump() for a in state.actors],
         "existing_requirements": [r.model_dump() for r in state.requirements],
+        "existing_assumptions": list(state.assumptions),
+        "existing_clarifying_questions": list(state.clarifying_questions),
         "stale_requirements": sorted(list(stale_reqs)),
         "retry_defects": [
             d.model_dump()
@@ -145,9 +165,26 @@ def run_requirement_analyst(
     # Immutable update on cloned state
     new_state = state.model_copy(deep=True)
 
-    if output.glossary:
+    if new_state.glossary and stale_reqs:
+        glossary_map = {g.term: g for g in new_state.glossary}
+        for g in output.glossary:
+            glossary_map[g.term] = g
+        new_state.glossary = list(glossary_map.values())
+    elif output.glossary:
         new_state.glossary = output.glossary
-    if output.actors:
+
+    if new_state.actors and stale_reqs:
+        stale_actor_ids: Set[str] = {
+            a
+            for a in (stale_reqs | set((blast_radius or {}).get("stale_actors", set())))
+            if a.startswith("ACT-")
+        }
+        new_state.actors = DAGChangePropagator.merge_regenerated_slice(
+            existing_items=new_state.actors,
+            new_items=output.actors,
+            stale_ids=stale_actor_ids,
+        )
+    elif output.actors:
         new_state.actors = output.actors
 
     # SELECTIVE MERGE: Merge requirements if state already has items and stale_requirements are present
@@ -159,6 +196,9 @@ def run_requirement_analyst(
         )
     else:
         new_state.requirements = output.requirements
+
+    new_state.assumptions = output.assumptions
+    new_state.clarifying_questions = output.clarifying_questions
 
     return new_state
 

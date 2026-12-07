@@ -44,11 +44,20 @@ export interface PythonResumeRequest {
   force_approve?: boolean;
 }
 
+export interface PythonAsyncJobResponse {
+  project_id: string;
+  job_status: "RUNNING" | "PAUSED_AT_CHECKPOINT" | "COMPLETED" | "FAILED";
+}
+
 function getBaseUrl(): string {
   return process.env.PYTHON_ENGINE_URL || "http://127.0.0.1:8000";
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+async function request<T>(
+  path: string,
+  options: RequestInit = {},
+  timeoutMs: number = 120_000
+): Promise<T> {
   const url = `${getBaseUrl()}${path}`;
   const headers = {
     "Content-Type": "application/json",
@@ -60,7 +69,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     response = await fetch(url, {
       ...options,
       headers,
-      signal: AbortSignal.timeout(120_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err: unknown) {
     const error = err as Error;
@@ -69,7 +78,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
         type: "about:blank",
         title: "Gateway Timeout",
         status: 504,
-        detail: "Python engine request timed out after 120 seconds",
+        detail: `Python engine request timed out after ${Math.round(timeoutMs / 1000)} seconds`,
       });
     }
     throw new GatewayHttpError(503, {
@@ -138,6 +147,84 @@ export async function getOrchestratorVersions(projectId: string): Promise<Array<
   return await request<Array<Record<string, unknown>>>(`/orchestrator/${projectId}/versions`, {
     method: "GET",
   });
+}
+
+export async function startOrchestratorAsync(
+  userInitialPrompt: string,
+  projectId?: string
+): Promise<PythonAsyncJobResponse> {
+  return await request<PythonAsyncJobResponse>(
+    "/orchestrator/start-async",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        user_initial_prompt: userInitialPrompt,
+        project_id: projectId,
+      }),
+    },
+    10_000
+  );
+}
+
+export async function resumeOrchestratorAsync(
+  projectId: string,
+  payload: PythonResumeRequest
+): Promise<PythonAsyncJobResponse> {
+  return await request<PythonAsyncJobResponse>(
+    `/orchestrator/${projectId}/resume-async`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        action: payload.action,
+        modified_ids: payload.modified_ids ?? [],
+        feedback_notes: payload.feedback_notes,
+        force_approve: payload.force_approve ?? false,
+      }),
+    },
+    10_000
+  );
+}
+
+export async function openOrchestratorStream(
+  projectId: string,
+  signal?: AbortSignal
+): Promise<Response> {
+  const url = `${getBaseUrl()}/orchestrator/${projectId}/stream`;
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "GET",
+      headers: {
+        Accept: "text/event-stream",
+      },
+      signal,
+    });
+  } catch (err: unknown) {
+    const error = err as Error;
+    throw new GatewayHttpError(503, {
+      type: "about:blank",
+      title: "Service Unavailable",
+      status: 503,
+      detail: `Unable to connect to Python engine stream at ${getBaseUrl()}: ${error.message}`,
+    });
+  }
+
+  if (!response.ok) {
+    let errorBody: any;
+    try {
+      errorBody = await response.json();
+    } catch {
+      errorBody = { detail: await response.text() };
+    }
+    throw new GatewayHttpError(response.status, {
+      type: errorBody?.type ?? "about:blank",
+      title: errorBody?.title ?? (response.statusText || "Python Engine Error"),
+      status: response.status,
+      detail: errorBody?.detail ?? errorBody?.title ?? "Stream error in Python engine",
+    });
+  }
+
+  return response;
 }
 
 export async function checkHealth(): Promise<{ status: string; mock_llm?: boolean }> {

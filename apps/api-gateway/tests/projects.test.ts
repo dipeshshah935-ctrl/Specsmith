@@ -308,4 +308,99 @@ describe("API Gateway - Projects Endpoints & RFC 7807 Contracts", () => {
       expect(res.body.title).toBe("Not Found");
     });
   });
+
+  describe("Async Execution & SSE Streaming", () => {
+    it("POST /api/projects?async=true returns 202 Accepted immediately", async () => {
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ project_id: "async-uuid-1", job_status: "RUNNING" }),
+          {
+            status: 202,
+            headers: { "Content-Type": "application/json" },
+          }
+        )
+      );
+
+      const res = await request(app)
+        .post("/api/projects?async=true")
+        .send({
+          title: "Async Coworking",
+          user_initial_prompt: "Build an Airbnb for coworking desk rentals",
+        });
+
+      expect(res.status).toBe(202);
+      expect(res.body.projectId).toBe("async-uuid-1");
+      expect(res.body.job_status).toBe("RUNNING");
+      expect(inMemoryDb.has("async-uuid-1")).toBe(true);
+    });
+
+    it("POST /api/projects/:id/review?async=true returns 202 Accepted", async () => {
+      inMemoryDb.set("async-uuid-1", {
+        projectId: "async-uuid-1",
+        title: "Async Coworking",
+        currentPhase: "GATE_1_REVIEW",
+      });
+
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ project_id: "async-uuid-1", job_status: "RUNNING" }),
+          {
+            status: 202,
+            headers: { "Content-Type": "application/json" },
+          }
+        )
+      );
+
+      const res = await request(app)
+        .post("/api/projects/async-uuid-1/review?async=true")
+        .send({ action: "APPROVE" });
+
+      expect(res.status).toBe(202);
+      expect(res.body.projectId).toBe("async-uuid-1");
+      expect(res.body.job_status).toBe("RUNNING");
+    });
+
+    it("GET /api/projects/:id/stream proxies SSE events and updates ProjectRecord on checkpoint_reached", async () => {
+      inMemoryDb.set("async-uuid-1", {
+        projectId: "async-uuid-1",
+        title: "Async Coworking",
+        currentPhase: "DISCOVERY",
+        currentVersion: 1,
+        activeCheckpoint: null,
+        latestState: {},
+        versions: [],
+      });
+
+      const ssePayload = [
+        'event: node_completed\ndata: {"node":"requirement_analyst","phase":"DISCOVERY","timestamp":"2026-12-07T16:00:00Z"}\n\n',
+        'event: checkpoint_reached\ndata: {"active_checkpoint":"GATE_1_REVIEW","state":{"current_phase":"GATE_1_REVIEW","version":1},"versions":[{"version":1}]}\n\n',
+      ].join("");
+
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode(ssePayload));
+          controller.close();
+        },
+      });
+
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        })
+      );
+
+      const res = await request(app).get("/api/projects/async-uuid-1/stream");
+      expect(res.status).toBe(200);
+      expect(res.headers["content-type"]).toContain("text/event-stream");
+      expect(res.text).toContain("event: node_completed");
+      expect(res.text).toContain("event: checkpoint_reached");
+
+      const updated = inMemoryDb.get("async-uuid-1");
+      expect(updated.currentPhase).toBe("GATE_1_REVIEW");
+      expect(updated.activeCheckpoint).toBe("GATE_1_REVIEW");
+      expect(updated.versions).toHaveLength(1);
+    });
+  });
 });

@@ -184,3 +184,184 @@ class TestSelectiveRegeneration:
         assert len(revised_eps) > 0
         assert any(e.id == "EP-01" for e in revised_eps)
 
+
+class TestPreFrontendHardening:
+    def test_req_analyst_preserves_untouched_actors_and_glossary_on_selective_revision(self, monkeypatch):
+        """Selective revision merges actors via DAGChangePropagator and glossary by term name."""
+        from app.schemas import Actor, GlossaryTerm, Priority, Requirement, RequirementAnalystOutput
+        import app.agents.req_analyst as req_module
+
+        state = ProjectBlueprintState(
+            project_id="proj-merge-01",
+            user_initial_prompt="Build a multi-tenant platform.",
+            glossary=[
+                GlossaryTerm(term="Workspace", definition="Original workspace definition."),
+                GlossaryTerm(term="Invoice", definition="Preserved billing record."),
+            ],
+            actors=[
+                Actor(id="ACT-01", name="Admin", description="Original Admin"),
+                Actor(id="ACT-03", name="Auditor", description="Preserved Auditor"),
+            ],
+            requirements=[
+                Requirement(
+                    id="REQ-01",
+                    actor_id="ACT-01",
+                    title="Old Req",
+                    description="Old description",
+                    priority=Priority.MUST_HAVE,
+                    acceptance_criteria=["Old AC"],
+                )
+            ],
+        )
+
+        # Simulated LLM output omits ACT-03 and Invoice, updates Workspace, adds Ledger
+        mock_output = RequirementAnalystOutput(
+            glossary=[
+                GlossaryTerm(term="Workspace", definition="Updated workspace definition."),
+                GlossaryTerm(term="Ledger", definition="New financial ledger."),
+            ],
+            actors=[
+                Actor(id="ACT-01", name="Admin", description="Updated Admin"),
+                Actor(id="ACT-02", name="Member", description="New Member"),
+            ],
+            requirements=[
+                Requirement(
+                    id="REQ-01",
+                    actor_id="ACT-01",
+                    title="Updated Req",
+                    description="Updated description",
+                    priority=Priority.MUST_HAVE,
+                    acceptance_criteria=["Updated AC"],
+                )
+            ],
+            assumptions=["Resolved assumption"],
+            clarifying_questions=[],
+        )
+
+        monkeypatch.setattr(req_module, "invoke_structured_agent", lambda **kwargs: mock_output)
+
+        updated = run_requirement_analyst(
+            state,
+            blast_radius={"stale_requirements": {"REQ-01", "ACT-01"}},
+        )
+
+        actor_map = {a.id: a for a in updated.actors}
+        assert set(actor_map.keys()) == {"ACT-01", "ACT-02", "ACT-03"}
+        assert actor_map["ACT-01"].description == "Updated Admin"
+        assert actor_map["ACT-03"].description == "Preserved Auditor"
+
+        glossary_map = {g.term: g for g in updated.glossary}
+        assert set(glossary_map.keys()) == {"Workspace", "Invoice", "Ledger"}
+        assert glossary_map["Workspace"].definition == "Updated workspace definition."
+        assert glossary_map["Invoice"].definition == "Preserved billing record."
+
+    def test_clarification_loop_emits_and_resolves_questions(self):
+        """Initial run emits assumptions and clarifying_questions; human_feedback_notes resolves them."""
+        state = ProjectBlueprintState(
+            project_id="proj-clarify-01",
+            user_initial_prompt="Build an e-commerce app.",
+        )
+        v1 = run_requirement_analyst(state)
+        assert len(v1.assumptions) >= 1
+        assert len(v1.clarifying_questions) >= 2
+
+        v1.human_feedback_notes = "Use Stripe for payments and enforce TOTP MFA."
+        v2 = run_requirement_analyst(v1, blast_radius={"stale_requirements": {"REQ-01"}})
+        assert v2.clarifying_questions == []
+        assert any("Stripe" in a for a in v2.assumptions)
+
+    def test_base_backoff_on_429_and_validation_retry(self, monkeypatch):
+        """Verify 429/503 exponential backoff + jitter and 1 self-healing ValidationError/None retry."""
+        from app.agents.base import invoke_structured_agent
+        from app.schemas import RequirementAnalystOutput
+        import app.agents.base as base_module
+
+        sleep_calls = []
+        monkeypatch.setattr(base_module.time, "sleep", lambda d: sleep_calls.append(d))
+
+        attempts = {"count": 0}
+
+        class FakeStructuredLLM:
+            def invoke(self, messages):
+                attempts["count"] += 1
+                if attempts["count"] == 1:
+                    raise RuntimeError("429 ResourceExhausted: rate limit exceeded")
+                if attempts["count"] == 2:
+                    raise RuntimeError("503 Service Unavailable")
+                if attempts["count"] == 3:
+                    return None  # triggers 1 self-healing retry
+                return RequirementAnalystOutput(assumptions=["ok"])
+
+        class FakeChatModel:
+            def __init__(self, **kwargs):
+                pass
+
+            def with_structured_output(self, schema_cls):
+                return FakeStructuredLLM()
+
+        monkeypatch.setattr(base_module, "ChatGoogleGenerativeAI", FakeChatModel)
+
+        live_settings = EngineSettings(USE_MOCK_LLM=False, GEMINI_API_KEY="fake-key")
+        res = invoke_structured_agent(
+            schema_cls=RequirementAnalystOutput,
+            system_prompt="test",
+            user_payload={"k": "v"},
+            mock_builder=lambda p: RequirementAnalystOutput(),
+            settings=live_settings,
+        )
+        assert res.assumptions == ["ok"]
+        assert attempts["count"] == 4
+        assert len(sleep_calls) == 2
+        assert 1.0 <= sleep_calls[0] <= 1.5
+        assert 2.0 <= sleep_calls[1] <= 2.5
+
+    def test_orchestrator_nodes_consume_blast_radius_keys(self):
+        """Each agent node clears its own consumed key from blast_radius after running."""
+        from app.orchestrator import (
+            requirement_analyst_node,
+            product_architect_node,
+            database_architect_node,
+            api_architect_node,
+        )
+
+        bp = ProjectBlueprintState(
+            project_id="proj-orch-blast",
+            user_initial_prompt="Build a SaaS platform.",
+        )
+        bp = run_requirement_analyst(bp)
+        bp = run_product_architect(bp)
+        bp = run_database_architect(bp)
+        bp = run_api_architect(bp)
+
+        graph_state = {
+            "blueprint": bp.model_dump(mode="json"),
+            "gate_1_retries": 0,
+            "gate_2_retries": 0,
+            "blast_radius": {
+                "stale_requirements": ["REQ-01"],
+                "stale_features": ["FEAT-01"],
+                "stale_tables": ["TBL-01"],
+                "stale_endpoints": ["EP-01"],
+            },
+            "version_history": [],
+        }
+
+        out1 = requirement_analyst_node(graph_state)
+        assert "stale_requirements" not in out1["blast_radius"]
+        assert "stale_features" in out1["blast_radius"]
+
+        graph_state.update(out1)
+        out2 = product_architect_node(graph_state)
+        assert "stale_features" not in out2["blast_radius"]
+        assert "stale_tables" in out2["blast_radius"]
+
+        graph_state.update(out2)
+        out3 = database_architect_node(graph_state)
+        assert "stale_tables" not in out3["blast_radius"]
+        assert "stale_endpoints" in out3["blast_radius"]
+
+        graph_state.update(out3)
+        out4 = api_architect_node(graph_state)
+        assert out4["blast_radius"] is None
+
+

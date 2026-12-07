@@ -37,6 +37,17 @@ def _extract_blast_sets(
     return {k: set(v) for k, v in blast_dict.items()}
 
 
+def _consume_blast_key(
+    blast_dict: Optional[Dict[str, List[str]]],
+    key: str,
+) -> Optional[Dict[str, List[str]]]:
+    """Remove a consumed blast_radius key so gate retries do not stay trapped in partial-merge mode."""
+    if not blast_dict:
+        return None
+    remaining = {k: v for k, v in blast_dict.items() if k != key and v}
+    return remaining or None
+
+
 def _extract_latest_defects(
     blueprint_state: ProjectBlueprintState,
     target_agent: Optional[str] = None,
@@ -77,7 +88,10 @@ def requirement_analyst_node(state: OrchestratorGraphState) -> Dict[str, Any]:
         blast_radius=blast,
         retry_defects=defects,
     )
-    return {"blueprint": updated.model_dump(mode="json")}
+    return {
+        "blueprint": updated.model_dump(mode="json"),
+        "blast_radius": _consume_blast_key(state.get("blast_radius"), "stale_requirements"),
+    }
 
 
 def product_architect_node(state: OrchestratorGraphState) -> Dict[str, Any]:
@@ -90,7 +104,10 @@ def product_architect_node(state: OrchestratorGraphState) -> Dict[str, Any]:
         blast_radius=blast,
         retry_defects=defects,
     )
-    return {"blueprint": updated.model_dump(mode="json")}
+    return {
+        "blueprint": updated.model_dump(mode="json"),
+        "blast_radius": _consume_blast_key(state.get("blast_radius"), "stale_features"),
+    }
 
 
 def database_architect_node(state: OrchestratorGraphState) -> Dict[str, Any]:
@@ -103,7 +120,10 @@ def database_architect_node(state: OrchestratorGraphState) -> Dict[str, Any]:
         blast_radius=blast,
         retry_defects=defects,
     )
-    return {"blueprint": updated.model_dump(mode="json")}
+    return {
+        "blueprint": updated.model_dump(mode="json"),
+        "blast_radius": _consume_blast_key(state.get("blast_radius"), "stale_tables"),
+    }
 
 
 def api_architect_node(state: OrchestratorGraphState) -> Dict[str, Any]:
@@ -116,7 +136,10 @@ def api_architect_node(state: OrchestratorGraphState) -> Dict[str, Any]:
         blast_radius=blast,
         retry_defects=defects,
     )
-    return {"blueprint": updated.model_dump(mode="json")}
+    return {
+        "blueprint": updated.model_dump(mode="json"),
+        "blast_radius": _consume_blast_key(state.get("blast_radius"), "stale_endpoints"),
+    }
 
 
 # =====================================================================

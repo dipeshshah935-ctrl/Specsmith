@@ -43,6 +43,8 @@ yarn-error.log*
 
 # Environment & OS
 .env
+.env.*
+!.env.example
 .DS_Store
 Thumbs.db
 
@@ -50,5 +52,6 @@ Thumbs.db
 ANTIGRAVITY_PLAYBOOK.md
 GEMINI.md
 docs/
+CONTEXT.md
 
 

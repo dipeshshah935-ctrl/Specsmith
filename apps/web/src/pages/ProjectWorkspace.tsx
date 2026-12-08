@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  ChevronDown,
+  Download,
   FolderGit2,
   GitCompare,
   Layers,
@@ -11,11 +13,13 @@ import {
 } from "lucide-react";
 import {
   createProjectAsync,
+  downloadProjectExport,
   getProject,
   getProjectVersions,
   listProjects,
   reviewProjectAsync,
   subscribeProjectStream,
+  type ExportFormat,
 } from "../api/projectsApi";
 import type { ProjectBlueprintState, ProjectRecord } from "../types/blueprint";
 import { ArtifactTabs } from "../components/ArtifactTabs";
@@ -60,6 +64,7 @@ export function ProjectWorkspace() {
   const [selectedModifiedIds, setSelectedModifiedIds] = useState<string[]>([]);
   const [feedbackNotes, setFeedbackNotes] = useState<string>("");
   const [showDiffModal, setShowDiffModal] = useState<boolean>(false);
+  const [showExportMenu, setShowExportMenu] = useState<boolean>(false);
 
   // New Blueprint form state
   const [titleInput, setTitleInput] = useState<string>("");
@@ -275,6 +280,21 @@ export function ProjectWorkspace() {
   }, [activeProject]);
 
   const versions = activeProject?.versions ?? [];
+  const canExport =
+    Boolean(normalizedState) &&
+    ((normalizedState?.database_entities.length ?? 0) > 0 ||
+      (normalizedState?.endpoints.length ?? 0) > 0);
+
+  const handleExport = async (fmt: ExportFormat, filename: string) => {
+    if (!activeProject) return;
+    setShowExportMenu(false);
+    setErrorBanner(null);
+    try {
+      await downloadProjectExport(activeProject.projectId, fmt, filename);
+    } catch (err) {
+      setErrorBanner((err as Error).message);
+    }
+  };
 
   return (
     <div className="flex min-h-screen bg-slate-950 text-slate-100">
@@ -459,6 +479,52 @@ export function ProjectWorkspace() {
                   <RefreshCw className="h-3.5 w-3.5" />
                   Refresh
                 </button>
+
+                <div className="relative">
+                  <button
+                    type="button"
+                    disabled={!canExport}
+                    onClick={() => setShowExportMenu((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Export Blueprint
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  </button>
+
+                  {showExportMenu && canExport && (
+                    <div className="absolute right-0 z-30 mt-1.5 w-64 rounded-xl border border-slate-700 bg-slate-900 p-1.5 shadow-2xl">
+                      <button
+                        type="button"
+                        onClick={() => void handleExport("sql", "schema.sql")}
+                        className="w-full rounded-lg px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800"
+                      >
+                        PostgreSQL Schema (schema.sql)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleExport("openapi", "openapi.json")}
+                        className="w-full rounded-lg px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800"
+                      >
+                        OpenAPI 3.1 Spec (openapi.json)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleExport("rtm", "rtm.csv")}
+                        className="w-full rounded-lg px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800"
+                      >
+                        Traceability Matrix (rtm.csv)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleExport("markdown", "BLUEPRINT.md")}
+                        className="w-full rounded-lg px-3 py-2 text-left text-xs text-slate-200 hover:bg-slate-800"
+                      >
+                        Full Architecture Spec (BLUEPRINT.md)
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             </header>
 

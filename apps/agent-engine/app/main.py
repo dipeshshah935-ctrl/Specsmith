@@ -10,11 +10,17 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 from app.config import EngineSettings
+from app.exporters import (
+    compile_blueprint_markdown,
+    compile_openapi_31,
+    compile_postgres_ddl,
+    compile_rtm_csv,
+)
 from app.orchestrator import build_orchestrator_graph
 from app.schemas import ProjectBlueprintState, ProjectPhase, ValidationStatus
 
@@ -654,3 +660,44 @@ def get_project_versions(project_id: str) -> List[Dict[str, Any]]:
         )
 
     return state_snapshot.values.get("version_history", [])
+
+
+@app.get("/orchestrator/{project_id}/export/{fmt}")
+def export_project_blueprint(
+    project_id: str,
+    fmt: Literal["sql", "openapi", "rtm", "markdown"],
+):
+    """Deterministically export the project blueprint in SQL, OpenAPI 3.1, RTM CSV, or Markdown."""
+    graph = get_graph()
+    config = {"configurable": {"thread_id": project_id}}
+    state_snapshot = graph.get_state(config)
+
+    if not state_snapshot.values or not state_snapshot.values.get("blueprint"):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Project '{project_id}' not found.",
+        )
+
+    bp = ProjectBlueprintState.model_validate(state_snapshot.values["blueprint"])
+    if not bp.database_entities and not bp.endpoints:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Architecture artifacts (database_entities / endpoints) are not generated yet.",
+        )
+
+    if fmt == "sql":
+        return Response(
+            content=compile_postgres_ddl(bp),
+            media_type="text/plain; charset=utf-8",
+        )
+    if fmt == "openapi":
+        return JSONResponse(content=compile_openapi_31(bp))
+    if fmt == "rtm":
+        return Response(
+            content=compile_rtm_csv(bp),
+            media_type="text/csv; charset=utf-8",
+        )
+    return Response(
+        content=compile_blueprint_markdown(bp),
+        media_type="text/markdown; charset=utf-8",
+    )

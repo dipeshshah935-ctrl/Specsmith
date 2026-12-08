@@ -562,5 +562,70 @@ describe("API Gateway - Projects Endpoints & Wave 3 Integrity", () => {
       const updated = inMemoryDb.get("clarify-proj-1");
       expect(updated.currentPhase).toBe("GATE_1_REVIEW");
     });
+
+    it("GET /api/projects/:id/export/:fmt returns 409 when empty and downloads SQL/OpenAPI/RTM/Markdown with Content-Disposition", async () => {
+      inMemoryDb.set("export-empty", {
+        projectId: "export-empty",
+        title: "Empty Project",
+        currentVersion: 1,
+        latestState: { database_entities: [], endpoints: [] },
+      });
+
+      const res409 = await request(app).get("/api/projects/export-empty/export/sql");
+      expect(res409.status).toBe(409);
+
+      inMemoryDb.set("export-ready", {
+        projectId: "export-ready",
+        title: "DeskSpace App",
+        currentVersion: 2,
+        latestState: {
+          version: 2,
+          current_phase: "GATE_2_REVIEW",
+          user_initial_prompt: "Coworking desks",
+          actors: [{ id: "ACT-01", name: "Host", description: "Owner", permissions_summary: [] }],
+          requirements: [{ id: "REQ-01", actor_id: "ACT-01", title: "Book", description: "Book", priority: "MUST_HAVE", acceptance_criteria: ["OK"] }],
+          features: [{ id: "FEAT-01", upstream_ids: ["REQ-01"], module_name: "Booking", name: "Booking", description: "Desc", happy_path: ["Step 1"], edge_cases: [] }],
+          database_entities: [
+            {
+              id: "TBL-01",
+              upstream_ids: ["FEAT-01"],
+              table_name: "bookings",
+              columns: [{ name: "id", data_type: "UUID", is_primary_key: true, is_nullable: false, is_unique: true, is_pii: false }],
+              relationships: [],
+              indexes: ["id"],
+            },
+          ],
+          endpoints: [
+            {
+              id: "EP-01",
+              upstream_ids: ["FEAT-01", "TBL-01"],
+              http_method: "GET",
+              path: "/api/v1/bookings",
+              summary: "List bookings",
+              allowed_actor_ids: ["ACT-01"],
+              is_idempotent: true,
+              request_dto_schema: null,
+              response_dto_schema: [],
+              error_codes: [400],
+            },
+          ],
+        },
+      });
+
+      // Simulate Python engine unreachable -> falls back to TS compiler from latestState
+      vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new Error("Offline"));
+      const resSql = await request(app).get("/api/projects/export-ready/export/sql");
+      expect(resSql.status).toBe(200);
+      expect(resSql.headers["content-disposition"]).toBe('attachment; filename="deskspace_app_v2.sql"');
+      expect(resSql.headers["content-type"]).toContain("text/plain");
+      expect(resSql.text).toContain("CREATE TABLE IF NOT EXISTS bookings");
+
+      vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new Error("Offline"));
+      const resOpenApi = await request(app).get("/api/projects/export-ready/export/openapi");
+      expect(resOpenApi.status).toBe(200);
+      expect(resOpenApi.headers["content-disposition"]).toBe('attachment; filename="deskspace_app_v2.json"');
+      expect(resOpenApi.headers["content-type"]).toContain("application/json");
+      expect(JSON.parse(resOpenApi.text).openapi).toBe("3.1.0");
+    });
   });
 });

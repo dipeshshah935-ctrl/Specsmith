@@ -115,6 +115,44 @@ export async function retryProjectAsync(
   );
 }
 
+export type ExportFormat = "sql" | "openapi" | "rtm" | "markdown";
+
+export async function downloadProjectExport(
+  projectId: string,
+  fmt: ExportFormat,
+  filename: string
+): Promise<void> {
+  const response = await fetch(
+    `/api/projects/${encodeURIComponent(projectId)}/export/${fmt}`,
+    { method: "GET" }
+  );
+
+  if (!response.ok) {
+    let body: any = null;
+    try {
+      body = await response.json();
+    } catch {
+      body = { detail: await response.text() };
+    }
+    throw new ApiProblemError({
+      type: body?.type ?? "about:blank",
+      title: body?.title ?? (response.statusText || "Export Error"),
+      status: body?.status ?? response.status,
+      detail: body?.detail ?? body?.title ?? response.statusText,
+    });
+  }
+
+  const blob = await response.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = objectUrl;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(objectUrl);
+}
+
 export interface NodeCompletedEvent {
   node: string;
   phase: string | null;

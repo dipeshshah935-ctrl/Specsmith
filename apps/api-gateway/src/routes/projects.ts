@@ -11,7 +11,9 @@ import {
   resumeOrchestratorAsync,
   retryOrchestratorAsync,
   openOrchestratorStream,
+  exportOrchestrator,
 } from "../services/pythonBridge.js";
+import { compileExportFromState, type ExportFormat } from "../utils/exportCompilers.js";
 
 export const projectsRouter = Router();
 
@@ -584,6 +586,84 @@ projectsRouter.get(
       }).sort({ version: 1, createdAt: 1 });
 
       return res.json(snapshots.map((s) => s.state));
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+const exportFormatSchema = z.enum(["sql", "openapi", "rtm", "markdown"]);
+
+const EXPORT_META: Record<ExportFormat, { ext: string; mime: string }> = {
+  sql: { ext: "sql", mime: "text/plain; charset=utf-8" },
+  openapi: { ext: "json", mime: "application/json; charset=utf-8" },
+  rtm: { ext: "csv", mime: "text/csv; charset=utf-8" },
+  markdown: { ext: "md", mime: "text/markdown; charset=utf-8" },
+};
+
+// GET /api/projects/:id/export/:fmt - export blueprint in sql, openapi, rtm, or markdown
+projectsRouter.get(
+  "/:id/export/:fmt",
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsedFmt = exportFormatSchema.safeParse(req.params.fmt);
+      if (!parsedFmt.success) {
+        return res.status(400).json({
+          type: "about:blank",
+          title: "Validation Error",
+          status: 400,
+          detail: "Export format must be one of: sql, openapi, rtm, markdown",
+        });
+      }
+
+      const project = await ProjectRecord.findOne({ projectId: req.params.id });
+      if (!project) {
+        return res.status(404).json({
+          type: "about:blank",
+          title: "Not Found",
+          status: 404,
+          detail: `Project with ID '${req.params.id}' was not found`,
+        });
+      }
+
+      const state = (project.latestState ?? {}) as Record<string, any>;
+      const tables = Array.isArray(state.database_entities)
+        ? state.database_entities
+        : [];
+      const endpoints = Array.isArray(state.endpoints) ? state.endpoints : [];
+
+      if (tables.length === 0 && endpoints.length === 0) {
+        return res.status(409).json({
+          type: "about:blank",
+          title: "Conflict",
+          status: 409,
+          detail:
+            "Architecture artifacts (database_entities / endpoints) are not generated yet.",
+        });
+      }
+
+      const fmt = parsedFmt.data;
+      const meta = EXPORT_META[fmt];
+      const safeTitle =
+        project.title
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "_")
+          .replace(/^_+|_+$/g, "") || "blueprint";
+      const filename = `${safeTitle}_v${project.currentVersion}.${meta.ext}`;
+
+      let content: string;
+      try {
+        content = await exportOrchestrator(req.params.id, fmt);
+      } catch {
+        content = compileExportFromState(state, fmt, project.projectId);
+      }
+
+      res.setHeader("Content-Type", meta.mime);
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${filename}"`
+      );
+      return res.send(content);
     } catch (error) {
       next(error);
     }

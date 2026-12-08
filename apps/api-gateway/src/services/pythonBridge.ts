@@ -257,6 +257,27 @@ export async function checkHealth(): Promise<{ status: string; mock_llm?: boolea
   });
 }
 
+export async function exportOrchestrator(
+  projectId: string,
+  fmt: "sql" | "openapi" | "rtm" | "markdown"
+): Promise<string> {
+  const encodedId = encodeURIComponent(projectId);
+  const url = `${getBaseUrl()}/orchestrator/${encodedId}/export/${fmt}`;
+  const response = await fetch(url, {
+    method: "GET",
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!response.ok) {
+    throw new GatewayHttpError(response.status, {
+      type: "about:blank",
+      title: "Export Error",
+      status: response.status,
+      detail: await response.text(),
+    });
+  }
+  return await response.text();
+}
+
 // Backward-compatibility class & instance
 export class PythonBridgeService {
   startProject = startOrchestrator;

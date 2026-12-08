@@ -1,3 +1,4 @@
+import json
 from typing import Any, Dict, List, Optional, Set
 from app.agents.base import invoke_structured_agent
 from app.config import EngineSettings
@@ -15,13 +16,14 @@ API_SYSTEM_PROMPT = """You are a Principal API Architect designing enterprise RE
 
 Using ONLY the Glossary, Actors, Features, and Database Entities provided:
 1. Deterministic IDs: Assign IDs strictly matching pattern ^EP-\\d{2,4}$ (e.g. 'EP-01', 'EP-02').
-2. RESTful URIs: Resource paths must strictly match pattern ^/api/v\\d+/[a-z0-9_/\\-{}]*$ (e.g. '/api/v1/orders', '/api/v1/orders/{order_id}').
-3. Bidirectional Traceability: EVERY endpoint's upstream_ids MUST include at least one valid FEAT-*.id AND at least one valid TBL-*.id. Every feature and table must be properly exposed or supported.
-4. Least Privilege RBAC: Declare allowed_actor_ids with at least one valid ACT-*.id matching who has authorization to invoke the route.
-5. Idempotency: Set is_idempotent=True on all GET, PUT, and DELETE routes, as well as on state-transition POST endpoints.
-6. RFC 7807 Error Responses: Declare standard HTTP error_codes applicable to the operation (e.g. [400, 401, 403, 404, 409]).
-7. Schemas: Provide request_dto_schema (when request body is expected) and response_dto_schema as a list of DTOField objects (name, field_type, required, description).
-8. Selective Regeneration & Defect Resolution: When stale_endpoints IDs are provided, regenerate ONLY those stale items while preserving their IDs. When retry_defects are provided, resolve every identified defect in the regenerated specifications.
+2. Full-Fledged REST API Coverage: Generate a complete REST API covering full CRUD (Create POST, List GET with pagination/filters, Get by ID GET, Update PATCH/PUT, Delete/Cancel DELETE) PLUS every FSM state-transition action endpoint for every core resource (typically 12–25 endpoints — NEVER produce a toy 3–4 endpoint summary!).
+3. RESTful URIs: Resource paths must strictly match pattern ^/api/v\\d+/[a-z0-9_/\\-{}]*$ (e.g. '/api/v1/orders', '/api/v1/orders/{order_id}').
+4. Bidirectional Traceability: EVERY endpoint's upstream_ids MUST include at least one valid FEAT-*.id AND at least one valid TBL-*.id. Every feature and table must be properly exposed or supported.
+5. Least Privilege RBAC: Declare allowed_actor_ids with at least one valid ACT-*.id matching who has authorization to invoke the route.
+6. Idempotency: Set is_idempotent=True on all GET, PUT, and DELETE routes, as well as on state-transition POST endpoints.
+7. RFC 7807 Error Responses: Declare standard HTTP error_codes applicable to the operation (e.g. [400, 401, 403, 404, 409]).
+8. Schemas & Concrete Examples: Provide request_dto_schema (when request body is expected) and response_dto_schema as a list of DTOField objects (name, field_type, required, description), AND populate realistic `request_example_json` and `response_example_json` formatted JSON strings for every endpoint.
+9. Selective Regeneration & Defect Resolution: When stale_endpoints IDs are provided, regenerate ONLY those stale items while preserving their IDs. When retry_defects are provided, resolve every identified defect in the regenerated specifications.
 """
 
 
@@ -64,6 +66,17 @@ def _mock_api_architect(payload: Dict[str, Any]) -> APIArchitectOutput:
                     DTOField(name="order_id", field_type="string", required=True, description="Created order ID"),
                     DTOField(name="status", field_type="string", required=True, description="Initial order status"),
                 ],
+                request_example_json=json.dumps(
+                    {
+                        "customer_id": "9a1f2c3d-4e5b-6789-0abc-def123456789",
+                        "items": [{"product_id": "desk-01", "quantity": 1}],
+                    },
+                    indent=2,
+                ),
+                response_example_json=json.dumps(
+                    {"order_id": "550e8400-e29b-41d4-a716-446655440000", "status": "PENDING"},
+                    indent=2,
+                ),
                 error_codes=[400, 401, 403, 404, 409],
             ),
             EndpointSpec(
@@ -78,6 +91,16 @@ def _mock_api_architect(payload: Dict[str, Any]) -> APIArchitectOutput:
                 response_dto_schema=[
                     DTOField(name="order", field_type="object", required=True, description="Order details"),
                 ],
+                request_example_json=None,
+                response_example_json=json.dumps(
+                    {
+                        "order": {
+                            "id": "550e8400-e29b-41d4-a716-446655440000",
+                            "status": "PENDING",
+                        }
+                    },
+                    indent=2,
+                ),
                 error_codes=[400, 401, 403, 404],
             ),
             EndpointSpec(
@@ -92,6 +115,11 @@ def _mock_api_architect(payload: Dict[str, Any]) -> APIArchitectOutput:
                 response_dto_schema=[
                     DTOField(name="items", field_type="array", required=True, description="Order items list"),
                 ],
+                request_example_json=None,
+                response_example_json=json.dumps(
+                    {"items": [{"id": "item-01", "product_name": "Seat", "quantity": 2}]},
+                    indent=2,
+                ),
                 error_codes=[400, 401, 403, 404],
             ),
             EndpointSpec(
@@ -109,6 +137,11 @@ def _mock_api_architect(payload: Dict[str, Any]) -> APIArchitectOutput:
                     DTOField(name="item_id", field_type="string", required=True, description="Order item ID"),
                     DTOField(name="status", field_type="string", required=True, description="Update status"),
                 ],
+                request_example_json=json.dumps({"quantity": 3}, indent=2),
+                response_example_json=json.dumps(
+                    {"item_id": "item-01", "status": "UPDATED"},
+                    indent=2,
+                ),
                 error_codes=[400, 401, 403, 404, 409],
             ),
         ]

@@ -38,9 +38,11 @@ export interface PythonStateResponse {
 }
 
 export interface PythonResumeRequest {
-  action: "APPROVE" | "REVISE";
+  action: "APPROVE" | "REVISE" | "ANSWER_CLARIFICATIONS" | "SKIP_CLARIFICATIONS";
+  revision_type?: "ARTIFACT_EDIT" | "CLARIFICATION_ANSWER";
   modified_ids?: string[];
   feedback_notes?: string;
+  clarification_answers?: Array<{ question: string; answer: string }>;
   force_approve?: boolean;
 }
 
@@ -126,25 +128,30 @@ export async function resumeOrchestrator(
   projectId: string,
   payload: PythonResumeRequest
 ): Promise<PythonResumeResponse> {
-  return await request<PythonResumeResponse>(`/orchestrator/${projectId}/resume`, {
+  const encodedId = encodeURIComponent(projectId);
+  return await request<PythonResumeResponse>(`/orchestrator/${encodedId}/resume`, {
     method: "POST",
     body: JSON.stringify({
       action: payload.action,
+      revision_type: payload.revision_type,
       modified_ids: payload.modified_ids ?? [],
       feedback_notes: payload.feedback_notes,
+      clarification_answers: payload.clarification_answers,
       force_approve: payload.force_approve ?? false,
     }),
   });
 }
 
 export async function getOrchestratorState(projectId: string): Promise<PythonStateResponse> {
-  return await request<PythonStateResponse>(`/orchestrator/${projectId}/state`, {
+  const encodedId = encodeURIComponent(projectId);
+  return await request<PythonStateResponse>(`/orchestrator/${encodedId}/state`, {
     method: "GET",
   });
 }
 
 export async function getOrchestratorVersions(projectId: string): Promise<Array<Record<string, unknown>>> {
-  return await request<Array<Record<string, unknown>>>(`/orchestrator/${projectId}/versions`, {
+  const encodedId = encodeURIComponent(projectId);
+  return await request<Array<Record<string, unknown>>>(`/orchestrator/${encodedId}/versions`, {
     method: "GET",
   });
 }
@@ -170,16 +177,32 @@ export async function resumeOrchestratorAsync(
   projectId: string,
   payload: PythonResumeRequest
 ): Promise<PythonAsyncJobResponse> {
+  const encodedId = encodeURIComponent(projectId);
   return await request<PythonAsyncJobResponse>(
-    `/orchestrator/${projectId}/resume-async`,
+    `/orchestrator/${encodedId}/resume-async`,
     {
       method: "POST",
       body: JSON.stringify({
         action: payload.action,
+        revision_type: payload.revision_type,
         modified_ids: payload.modified_ids ?? [],
         feedback_notes: payload.feedback_notes,
+        clarification_answers: payload.clarification_answers,
         force_approve: payload.force_approve ?? false,
       }),
+    },
+    10_000
+  );
+}
+
+export async function retryOrchestratorAsync(
+  projectId: string
+): Promise<PythonAsyncJobResponse> {
+  const encodedId = encodeURIComponent(projectId);
+  return await request<PythonAsyncJobResponse>(
+    `/orchestrator/${encodedId}/retry`,
+    {
+      method: "POST",
     },
     10_000
   );
@@ -189,7 +212,8 @@ export async function openOrchestratorStream(
   projectId: string,
   signal?: AbortSignal
 ): Promise<Response> {
-  const url = `${getBaseUrl()}/orchestrator/${projectId}/stream`;
+  const encodedId = encodeURIComponent(projectId);
+  const url = `${getBaseUrl()}/orchestrator/${encodedId}/stream`;
   let response: Response;
   try {
     response = await fetch(url, {

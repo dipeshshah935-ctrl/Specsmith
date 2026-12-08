@@ -12,6 +12,7 @@ import {
 import {
   createProjectAsync,
   getProject,
+  getProjectVersions,
   listProjects,
   reviewProjectAsync,
   subscribeProjectStream,
@@ -19,6 +20,7 @@ import {
 import type { ProjectBlueprintState, ProjectRecord } from "../types/blueprint";
 import { ArtifactTabs } from "../components/ArtifactTabs";
 import { CheckpointDrawer } from "../components/CheckpointDrawer";
+import { ClarificationInterview } from "../components/ClarificationInterview";
 import { PhaseStepper } from "../components/PhaseStepper";
 import { TraceabilityGraph } from "../components/TraceabilityGraph";
 import { ValidationBanner } from "../components/ValidationBanner";
@@ -40,6 +42,8 @@ function normalizeBlueprintState(
     requirements: raw?.requirements ?? [],
     assumptions: raw?.assumptions ?? [],
     clarifying_questions: raw?.clarifying_questions ?? [],
+    clarification_qa: raw?.clarification_qa ?? [],
+    clarification_completed: raw?.clarification_completed ?? false,
     features: raw?.features ?? [],
     database_entities: raw?.database_entities ?? [],
     endpoints: raw?.endpoints ?? [],
@@ -118,8 +122,11 @@ export function ProjectWorkspace() {
           });
 
           try {
-            const synced = await getProject(projectId);
-            setActiveProject(synced);
+            const [synced, syncedVersions] = await Promise.all([
+              getProject(projectId),
+              getProjectVersions(projectId),
+            ]);
+            setActiveProject({ ...synced, versions: syncedVersions });
             await refreshProjectsList();
           } catch {
             // Checkpoint SSE payload already updated local UI state
@@ -166,8 +173,11 @@ export function ProjectWorkspace() {
     setFeedbackNotes("");
 
     try {
-      const loaded = await getProject(projectId);
-      setActiveProject(loaded);
+      const [loaded, loadedVersions] = await Promise.all([
+        getProject(projectId),
+        getProjectVersions(projectId),
+      ]);
+      setActiveProject({ ...loaded, versions: loadedVersions });
     } catch (err) {
       setErrorBanner((err as Error).message);
     }
@@ -177,8 +187,11 @@ export function ProjectWorkspace() {
     if (!activeProject) return;
     setErrorBanner(null);
     try {
-      const loaded = await getProject(activeProject.projectId);
-      setActiveProject(loaded);
+      const [loaded, loadedVersions] = await Promise.all([
+        getProject(activeProject.projectId),
+        getProjectVersions(activeProject.projectId),
+      ]);
+      setActiveProject({ ...loaded, versions: loadedVersions });
       await refreshProjectsList();
     } catch (err) {
       setErrorBanner((err as Error).message);
@@ -224,12 +237,40 @@ export function ProjectWorkspace() {
     }
   };
 
+  const handleSubmitClarifications = async (payload: {
+    action: "ANSWER_CLARIFICATIONS";
+    clarification_answers: Array<{ question: string; answer: string }>;
+    feedback_notes?: string;
+  }) => {
+    if (!activeProject) return;
+    setErrorBanner(null);
+    try {
+      await reviewProjectAsync(activeProject.projectId, payload);
+      startSseSubscription(activeProject.projectId);
+    } catch (err) {
+      setErrorBanner((err as Error).message);
+    }
+  };
+
+  const handleSkipClarifications = async (payload: {
+    action: "SKIP_CLARIFICATIONS";
+  }) => {
+    if (!activeProject) return;
+    setErrorBanner(null);
+    try {
+      await reviewProjectAsync(activeProject.projectId, payload);
+      startSseSubscription(activeProject.projectId);
+    } catch (err) {
+      setErrorBanner((err as Error).message);
+    }
+  };
+
   const normalizedState = useMemo(() => {
     if (!activeProject) return null;
     return normalizeBlueprintState(
       activeProject.latestState,
       activeProject.projectId,
-      activeProject.userInitialPrompt
+      activeProject.userInitialPrompt ?? ""
     );
   }, [activeProject]);
 
@@ -430,6 +471,14 @@ export function ProjectWorkspace() {
             />
 
             <ValidationBanner reports={normalizedState.validation_reports} />
+
+            <ClarificationInterview
+              state={normalizedState}
+              activeCheckpoint={activeProject.activeCheckpoint}
+              isRunning={isRunning}
+              onSubmitAnswers={handleSubmitClarifications}
+              onSkipInterview={handleSkipClarifications}
+            />
 
             {viewMode === "specs" ? (
               <ArtifactTabs

@@ -1,5 +1,11 @@
 import { Schema, model, type Document } from "mongoose";
 
+export type GatewayJobStatus =
+  | "RUNNING"
+  | "PAUSED_AT_CHECKPOINT"
+  | "COMPLETED"
+  | "FAILED";
+
 export interface IProjectRecord extends Document {
   projectId: string;
   title: string;
@@ -7,8 +13,8 @@ export interface IProjectRecord extends Document {
   currentPhase: string;
   currentVersion: number;
   activeCheckpoint: string | null;
+  jobStatus: GatewayJobStatus;
   latestState: Record<string, unknown>;
-  versions: Array<Record<string, unknown>>;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -44,13 +50,14 @@ const projectRecordSchema = new Schema<IProjectRecord>(
       type: String,
       default: null,
     },
+    jobStatus: {
+      type: String,
+      enum: ["RUNNING", "PAUSED_AT_CHECKPOINT", "COMPLETED", "FAILED"],
+      default: "RUNNING",
+    },
     latestState: {
       type: Schema.Types.Mixed,
       required: true,
-    },
-    versions: {
-      type: [Schema.Types.Mixed] as any,
-      default: [],
     },
   },
   {
@@ -59,4 +66,3 @@ const projectRecordSchema = new Schema<IProjectRecord>(
 );
 
 export const ProjectRecord = model<IProjectRecord>("ProjectRecord", projectRecordSchema);
-

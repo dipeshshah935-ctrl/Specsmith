@@ -724,3 +724,80 @@ class TestDAGChangePropagator:
         assert merged[2].name == "F3"  # Preserved untouched
         assert merged[3].name == "F4"  # Brand-new appended
 
+    def test_merge_regenerated_slice_never_overwrites_untouched_items(self):
+        """Even if the LLM returns a mutated untouched REQ-02, merge_regenerated_slice preserves original REQ-02."""
+        existing = [
+            Requirement(
+                id="REQ-01",
+                actor_id="ACT-01",
+                title="Original Req 1",
+                description="Original desc 1",
+                priority=Priority.MUST_HAVE,
+                acceptance_criteria=["AC 1"],
+            ),
+            Requirement(
+                id="REQ-02",
+                actor_id="ACT-02",
+                title="Original Req 2",
+                description="Untouched original desc 2",
+                priority=Priority.SHOULD_HAVE,
+                acceptance_criteria=["AC 2"],
+            ),
+        ]
+        # Simulated LLM returned a mutated REQ-02 even though only REQ-01 is stale
+        llm_returned = [
+            Requirement(
+                id="REQ-01",
+                actor_id="ACT-01",
+                title="Updated Req 1",
+                description="Updated desc 1",
+                priority=Priority.MUST_HAVE,
+                acceptance_criteria=["Updated AC 1"],
+            ),
+            Requirement(
+                id="REQ-02",
+                actor_id="ACT-02",
+                title="Mutated Req 2",
+                description="LLM accidentally rewrote REQ-02",
+                priority=Priority.SHOULD_HAVE,
+                acceptance_criteria=["Mutated AC 2"],
+            ),
+        ]
+
+        merged = DAGChangePropagator.merge_regenerated_slice(
+            existing_items=existing,
+            new_items=llm_returned,
+            stale_ids={"REQ-01"},
+        )
+        req01 = next(r for r in merged if r.id == "REQ-01")
+        req02 = next(r for r in merged if r.id == "REQ-02")
+        assert req01.description == "Updated desc 1"
+        assert req02.title == "Original Req 2"
+        assert req02.description == "Untouched original desc 2"
+
+    def test_act01_revision_populates_stale_actors_and_regenerates_actor(
+        self, clean_blueprint_state: ProjectBlueprintState
+    ):
+        """Modifying ACT-01 populates stale_actors and regenerates ACT-01 while preserving other actors."""
+        from app.agents.req_analyst import run_requirement_analyst
+
+        blast = DAGChangePropagator.compute_blast_radius(
+            clean_blueprint_state, {"ACT-01"}
+        )
+        assert "stale_actors" in blast
+        assert blast["stale_actors"] == {"ACT-01"}
+
+        next_state, snap_blast = DAGChangePropagator.create_next_version_snapshot(
+            clean_blueprint_state,
+            modified_ids={"ACT-01"},
+            human_notes="Admin requires hardware MFA",
+        )
+        assert snap_blast["stale_actors"] == {"ACT-01"}
+
+        updated = run_requirement_analyst(next_state, blast_radius=snap_blast)
+        act01 = next(a for a in updated.actors if a.id == "ACT-01")
+        act02 = next(a for a in updated.actors if a.id == "ACT-02")
+        assert "[Revised: Admin requires hardware MFA]" in act01.description
+        assert "[Revised:" not in act02.description
+
+

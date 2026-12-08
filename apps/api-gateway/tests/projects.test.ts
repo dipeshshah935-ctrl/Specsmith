@@ -2,10 +2,12 @@ import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } 
 import request from "supertest";
 import { app } from "../src/server.js";
 import { ProjectRecord } from "../src/models/ProjectRecord.js";
+import { ProjectSnapshot } from "../src/models/ProjectSnapshot.js";
 import { connectDatabase, disconnectDatabase } from "../src/config/db.js";
 
-describe("API Gateway - Projects Endpoints & RFC 7807 Contracts", () => {
+describe("API Gateway - Projects Endpoints & Wave 3 Integrity", () => {
   const inMemoryDb = new Map<string, any>();
+  const inMemorySnapshots = new Map<string, any[]>();
 
   beforeAll(async () => {
     if (process.env.MONGODB_TEST_URI) {
@@ -22,9 +24,10 @@ describe("API Gateway - Projects Endpoints & RFC 7807 Contracts", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     inMemoryDb.clear();
+    inMemorySnapshots.clear();
+    delete process.env.GATEWAY_API_KEY;
 
     if (!process.env.MONGODB_TEST_URI) {
-      // Stub ProjectRecord methods with in-memory map
       vi.spyOn(ProjectRecord, "create").mockImplementation(async (doc: any) => {
         const record = {
           ...doc,
@@ -38,8 +41,26 @@ describe("API Gateway - Projects Endpoints & RFC 7807 Contracts", () => {
       });
 
       vi.spyOn(ProjectRecord, "find").mockImplementation(() => {
+        const projectFields = (fieldsStr?: string) => {
+          const all = Array.from(inMemoryDb.values());
+          if (!fieldsStr) return all;
+          const allowed = new Set(fieldsStr.split(/\s+/).filter(Boolean));
+          return all.map((doc) => {
+            const projected: Record<string, unknown> = {};
+            for (const key of allowed) {
+              if (key in doc) {
+                projected[key] = doc[key];
+              }
+            }
+            return projected;
+          });
+        };
+
         return {
-          sort: vi.fn().mockImplementation(async () => Array.from(inMemoryDb.values())),
+          select: vi.fn().mockImplementation((fieldsStr: string) => ({
+            sort: vi.fn().mockImplementation(async () => projectFields(fieldsStr)),
+          })),
+          sort: vi.fn().mockImplementation(async () => projectFields()),
         } as any;
       });
 
@@ -63,11 +84,38 @@ describe("API Gateway - Projects Endpoints & RFC 7807 Contracts", () => {
         inMemoryDb.set(id, updated);
         return Promise.resolve(updated);
       }) as any);
+
+      vi.spyOn(ProjectSnapshot, "findOneAndUpdate").mockImplementation(((query: any, update: any) => {
+        const pid = query?.projectId;
+        const list = inMemorySnapshots.get(pid) ?? [];
+        const idx = list.findIndex(
+          (s) => s.version === query.version && s.phase === query.phase
+        );
+        const entry = { ...update };
+        if (idx >= 0) {
+          list[idx] = entry;
+        } else {
+          list.push(entry);
+        }
+        inMemorySnapshots.set(pid, list);
+        return Promise.resolve(entry);
+      }) as any);
+
+      vi.spyOn(ProjectSnapshot, "find").mockImplementation(((query: any) => {
+        const pid = query?.projectId;
+        const list = [...(inMemorySnapshots.get(pid) ?? [])];
+        return {
+          sort: vi.fn().mockImplementation(async () =>
+            list.sort((a, b) => a.version - b.version)
+          ),
+        } as any;
+      }) as any);
     }
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+    delete process.env.GATEWAY_API_KEY;
   });
 
   describe("GET /health", () => {
@@ -102,22 +150,35 @@ describe("API Gateway - Projects Endpoints & RFC 7807 Contracts", () => {
   });
 
   describe("GET /api/projects", () => {
-    it("returns a list of projects sorted by updatedAt descending", async () => {
+    it("returns a lean projection without latestState or versions", async () => {
       inMemoryDb.set("proj-1", {
         projectId: "proj-1",
         title: "Project 1",
         currentPhase: "DISCOVERY",
+        currentVersion: 1,
+        activeCheckpoint: "GATE_1_REVIEW",
+        jobStatus: "PAUSED_AT_CHECKPOINT",
+        latestState: { huge_payload: "should_not_appear" },
+        versions: [{ version: 1 }],
+        updatedAt: new Date().toISOString(),
       });
       inMemoryDb.set("proj-2", {
         projectId: "proj-2",
         title: "Project 2",
         currentPhase: "COMPLETED",
+        currentVersion: 2,
+        activeCheckpoint: null,
+        jobStatus: "COMPLETED",
+        latestState: { huge_payload: "hidden" },
+        updatedAt: new Date().toISOString(),
       });
 
       const res = await request(app).get("/api/projects");
       expect(res.status).toBe(200);
       expect(res.body).toHaveLength(2);
       expect(res.body[0].projectId).toBe("proj-1");
+      expect(res.body[0].latestState).toBeUndefined();
+      expect(res.body[0].versions).toBeUndefined();
     });
   });
 
@@ -126,8 +187,8 @@ describe("API Gateway - Projects Endpoints & RFC 7807 Contracts", () => {
       const pythonResponse = {
         project_id: "test-uuid-1",
         active_checkpoint: "GATE_1_REVIEW",
-        state: { current_phase: "DISCOVERY", version: 1 },
-        versions: [{ version: 1, blueprint: { version: 1 } }],
+        state: { current_phase: "GATE_1_REVIEW", version: 1 },
+        versions: [{ version: 1, current_phase: "GATE_1_REVIEW" }],
       };
 
       vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
@@ -146,9 +207,8 @@ describe("API Gateway - Projects Endpoints & RFC 7807 Contracts", () => {
 
       expect(res.status).toBe(201);
       expect(res.body.projectId).toBe("test-uuid-1");
-      expect(res.body.title).toBe("E-Commerce Architecture");
       expect(res.body.activeCheckpoint).toBe("GATE_1_REVIEW");
-      expect(inMemoryDb.has("test-uuid-1")).toBe(true);
+      expect(inMemorySnapshots.get("test-uuid-1")).toHaveLength(1);
     });
 
     it("returns RFC 7807 400 Bad Request on invalid input body", async () => {
@@ -221,22 +281,24 @@ describe("API Gateway - Projects Endpoints & RFC 7807 Contracts", () => {
   });
 
   describe("POST /api/projects/:id/review", () => {
-    it("submits an APPROVE review action and updates project in MongoDB", async () => {
+    it("submits an APPROVE review action and updates project & snapshots in MongoDB", async () => {
       inMemoryDb.set("proj-123", {
         projectId: "proj-123",
         title: "Auth Service",
-        currentPhase: "DISCOVERY",
+        currentPhase: "GATE_1_REVIEW",
         currentVersion: 1,
         activeCheckpoint: "GATE_1_REVIEW",
         latestState: {},
-        versions: [],
       });
 
       const pythonResumeResponse = {
         project_id: "proj-123",
         active_checkpoint: "GATE_2_REVIEW",
-        state: { current_phase: "ARCHITECTURE", version: 1 },
-        versions: [{ version: 1 }],
+        state: { current_phase: "GATE_2_REVIEW", version: 1 },
+        versions: [
+          { version: 1, current_phase: "GATE_1_REVIEW" },
+          { version: 1, current_phase: "GATE_2_REVIEW" },
+        ],
       };
 
       vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
@@ -252,8 +314,9 @@ describe("API Gateway - Projects Endpoints & RFC 7807 Contracts", () => {
 
       expect(res.status).toBe(200);
       const updated = inMemoryDb.get("proj-123");
-      expect(updated.currentPhase).toBe("ARCHITECTURE");
+      expect(updated.currentPhase).toBe("GATE_2_REVIEW");
       expect(updated.activeCheckpoint).toBe("GATE_2_REVIEW");
+      expect(inMemorySnapshots.get("proj-123")).toHaveLength(2);
     });
 
     it("returns RFC 7807 400 Bad Request if action is REVISE with empty modified_ids", async () => {
@@ -285,14 +348,14 @@ describe("API Gateway - Projects Endpoints & RFC 7807 Contracts", () => {
   });
 
   describe("GET /api/projects/:id/versions", () => {
-    it("returns the version history for a project", async () => {
+    it("returns the version history from ProjectSnapshot collection", async () => {
       inMemoryDb.set("proj-123", {
         projectId: "proj-123",
-        versions: [
-          { version: 1, blueprint: { version: 1 } },
-          { version: 2, blueprint: { version: 2 } },
-        ],
       });
+      inMemorySnapshots.set("proj-123", [
+        { projectId: "proj-123", version: 1, phase: "GATE_1_REVIEW", state: { version: 1, current_phase: "GATE_1_REVIEW" } },
+        { projectId: "proj-123", version: 2, phase: "GATE_1_REVIEW", state: { version: 2, current_phase: "GATE_1_REVIEW" } },
+      ]);
 
       const res = await request(app).get("/api/projects/proj-123/versions");
       expect(res.status).toBe(200);
@@ -309,7 +372,7 @@ describe("API Gateway - Projects Endpoints & RFC 7807 Contracts", () => {
     });
   });
 
-  describe("Async Execution & SSE Streaming", () => {
+  describe("Async Execution, SSE Persistence, URL Encoding, Auth & Retry", () => {
     it("POST /api/projects?async=true returns 202 Accepted immediately", async () => {
       vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
         new Response(
@@ -360,7 +423,7 @@ describe("API Gateway - Projects Endpoints & RFC 7807 Contracts", () => {
       expect(res.body.job_status).toBe("RUNNING");
     });
 
-    it("GET /api/projects/:id/stream proxies SSE events and updates ProjectRecord on checkpoint_reached", async () => {
+    it("GET /api/projects/:id/stream persists ProjectSnapshot BEFORE forwarding checkpoint_reached SSE frame", async () => {
       inMemoryDb.set("async-uuid-1", {
         projectId: "async-uuid-1",
         title: "Async Coworking",
@@ -368,12 +431,11 @@ describe("API Gateway - Projects Endpoints & RFC 7807 Contracts", () => {
         currentVersion: 1,
         activeCheckpoint: null,
         latestState: {},
-        versions: [],
       });
 
       const ssePayload = [
         'event: node_completed\ndata: {"node":"requirement_analyst","phase":"DISCOVERY","timestamp":"2026-12-07T16:00:00Z"}\n\n',
-        'event: checkpoint_reached\ndata: {"active_checkpoint":"GATE_1_REVIEW","state":{"current_phase":"GATE_1_REVIEW","version":1},"versions":[{"version":1}]}\n\n',
+        'event: checkpoint_reached\ndata: {"active_checkpoint":"GATE_1_REVIEW","state":{"current_phase":"GATE_1_REVIEW","version":1},"versions":[{"version":1,"current_phase":"GATE_1_REVIEW"}]}\n\n',
       ].join("");
 
       const encoder = new TextEncoder();
@@ -400,7 +462,105 @@ describe("API Gateway - Projects Endpoints & RFC 7807 Contracts", () => {
       const updated = inMemoryDb.get("async-uuid-1");
       expect(updated.currentPhase).toBe("GATE_1_REVIEW");
       expect(updated.activeCheckpoint).toBe("GATE_1_REVIEW");
-      expect(updated.versions).toHaveLength(1);
+      expect(updated.jobStatus).toBe("PAUSED_AT_CHECKPOINT");
+
+      const snaps = inMemorySnapshots.get("async-uuid-1");
+      expect(snaps).toHaveLength(1);
+      expect(snaps?.[0].version).toBe(1);
+      expect(snaps?.[0].phase).toBe("GATE_1_REVIEW");
+    });
+
+    it("encodes project IDs with encodeURIComponent and proxies POST /api/projects/:id/retry", async () => {
+      const rawId = "proj with spaces";
+      inMemoryDb.set(rawId, {
+        projectId: rawId,
+        title: "Special ID Project",
+        jobStatus: "FAILED",
+      });
+
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ project_id: rawId, job_status: "RUNNING" }),
+          {
+            status: 202,
+            headers: { "Content-Type": "application/json" },
+          }
+        )
+      );
+
+      const res = await request(app).post(
+        `/api/projects/${encodeURIComponent(rawId)}/retry`
+      );
+      expect(res.status).toBe(202);
+      expect(res.body.job_status).toBe("RUNNING");
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/orchestrator/proj%20with%20spaces/retry"),
+        expect.objectContaining({ method: "POST" })
+      );
+      expect(inMemoryDb.get(rawId).jobStatus).toBe("RUNNING");
+    });
+
+    it("enforces GATEWAY_API_KEY when set", async () => {
+      process.env.GATEWAY_API_KEY = "super-secret-key";
+
+      const res401 = await request(app).get("/api/projects");
+      expect(res401.status).toBe(401);
+      expect(res401.body.title).toBe("Unauthorized");
+
+      const res200 = await request(app)
+        .get("/api/projects")
+        .set("x-api-key", "super-secret-key");
+      expect(res200.status).toBe(200);
+    });
+
+    it("POST /api/projects/:id/review accepts ANSWER_CLARIFICATIONS without modified_ids and forwards clarification_answers", async () => {
+      inMemoryDb.set("clarify-proj-1", {
+        projectId: "clarify-proj-1",
+        title: "Clarification Interview Project",
+        currentPhase: "CLARIFICATION_INTERVIEW",
+        currentVersion: 1,
+        activeCheckpoint: "CLARIFICATION_INTERVIEW",
+        latestState: {},
+      });
+
+      const pythonResumeResponse = {
+        project_id: "clarify-proj-1",
+        active_checkpoint: "GATE_1_REVIEW",
+        state: {
+          current_phase: "GATE_1_REVIEW",
+          version: 1,
+          clarification_completed: true,
+        },
+        versions: [{ version: 1, current_phase: "GATE_1_REVIEW" }],
+      };
+
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(JSON.stringify(pythonResumeResponse), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+
+      const answers = [
+        { question: "Require MFA?", answer: "Yes, TOTP for admins." },
+      ];
+      const res = await request(app)
+        .post("/api/projects/clarify-proj-1/review")
+        .send({
+          action: "ANSWER_CLARIFICATIONS",
+          clarification_answers: answers,
+        });
+
+      expect(res.status).toBe(200);
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/orchestrator/clarify-proj-1/resume"),
+        expect.objectContaining({
+          method: "POST",
+          body: expect.stringContaining('"clarification_answers"'),
+        })
+      );
+      const updated = inMemoryDb.get("clarify-proj-1");
+      expect(updated.currentPhase).toBe("GATE_1_REVIEW");
     });
   });
 });

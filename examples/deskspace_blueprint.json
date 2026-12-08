@@ -1,0 +1,966 @@
+{
+  "blueprint": {
+    "project_id": "live-coworking-01",
+    "version": 1,
+    "current_phase": "GATE_2_REVIEW",
+    "created_at": "2026-12-07T19:02:07.768841Z",
+    "user_initial_prompt": "Build an Airbnb for coworking desk rentals",
+    "glossary": [
+      {
+        "term": "Desk",
+        "definition": "An individual physical workspace workstation available for short-term rental within a Coworking Space."
+      },
+      {
+        "term": "Host",
+        "definition": "An individual or entity that manages one or more coworking spaces and lists desks for rent on the platform."
+      },
+      {
+        "term": "Guest",
+        "definition": "A professional or remote worker who searches, books, and pays for desk rentals."
+      },
+      {
+        "term": "Booking",
+        "definition": "A confirmed reservation of a specific Desk for a defined time period by a Guest."
+      }
+    ],
+    "actors": [
+      {
+        "id": "ACT-01",
+        "name": "Guest",
+        "description": "Platform user looking to discover, book, and pay for temporary desk rentals.",
+        "permissions_summary": [
+          "Search desks",
+          "Create bookings",
+          "Make payments",
+          "Review spaces"
+        ]
+      },
+      {
+        "id": "ACT-02",
+        "name": "Host",
+        "description": "Space owner or manager listing workspaces, managing desk inventory, and approving reservations.",
+        "permissions_summary": [
+          "Create listings",
+          "Manage desk inventory",
+          "Accept or reject bookings",
+          "View payouts"
+        ]
+      },
+      {
+        "id": "ACT-03",
+        "name": "SystemAdministrator",
+        "description": "Platform operator responsible for platform oversight, user management, and dispute resolution.",
+        "permissions_summary": [
+          "Manage users",
+          "Resolve disputes",
+          "Configure platform settings"
+        ]
+      }
+    ],
+    "requirements": [
+      {
+        "id": "REQ-01",
+        "actor_id": "ACT-01",
+        "title": "Desk Search and Filtering",
+        "description": "The Guest shall be able to search for available desks by geographic location, date range, and price per hour.",
+        "priority": "MUST_HAVE",
+        "acceptance_criteria": [
+          "Search results load in less than 2.0 seconds under nominal load.",
+          "Filters successfully exclude desks that do not match the selected criteria with 100% accuracy."
+        ]
+      },
+      {
+        "id": "REQ-02",
+        "actor_id": "ACT-02",
+        "title": "Listing Creation",
+        "description": "The Host shall be able to create a new desk listing with descriptive text, pricing, and high-resolution imagery.",
+        "priority": "MUST_HAVE",
+        "acceptance_criteria": [
+          "Listings successfully save to the database and display in search results immediately upon publication.",
+          "Image uploads accept JPEG and PNG formats up to 10 megabytes per file."
+        ]
+      },
+      {
+        "id": "REQ-03",
+        "actor_id": "ACT-01",
+        "title": "Instant Booking and Payment",
+        "description": "The Guest shall be able to securely book an available desk and complete payment via integrated payment gateways.",
+        "priority": "MUST_HAVE",
+        "acceptance_criteria": [
+          "Payment processing completes with a 99.9% reliability rate through the payment gateway.",
+          "A confirmation email containing booking details is dispatched to the Guest within 30 seconds of successful payment."
+        ]
+      }
+    ],
+    "assumptions": [
+      "Payments will be processed via a third-party gateway like Stripe.",
+      "Guests and Hosts require user accounts with email verification to transact.",
+      "Time zones for desk bookings will be normalized to Coordinated Universal Time (UTC) internally and displayed in local venue time."
+    ],
+    "clarifying_questions": [
+      "Should bookings require Host approval before payment is captured, or should instant booking be the default model?",
+      "What is the required cancellation policy framework for Guests and Hosts?",
+      "Will the platform support monthly subscriptions in addition to hourly and daily desk rentals?"
+    ],
+    "features": [
+      {
+        "id": "FEAT-01",
+        "upstream_ids": [
+          "REQ-01"
+        ],
+        "module_name": "SearchAndDiscovery",
+        "name": "Desk Search and Filtering",
+        "description": "Allows guests to query available desks based on geographic location, date range, and price per hour with high performance.",
+        "happy_path": [
+          "Guest navigates to the search page and enters a geographic location, date range, and maximum price per hour.",
+          "System queries available desk inventory matching all filter criteria.",
+          "System displays the matching desk search results within 2.0 seconds."
+        ],
+        "edge_cases": [
+          "Search parameters return zero matching desks, displaying an empty state with suggestions.",
+          "Invalid date range provided where end date is before start date, triggering a validation error."
+        ],
+        "state_machine": null
+      },
+      {
+        "id": "FEAT-02",
+        "upstream_ids": [
+          "REQ-02"
+        ],
+        "module_name": "ListingManagement",
+        "name": "Host Listing Creation",
+        "description": "Enables hosts to create new desk listings complete with descriptive text, pricing, and imagery.",
+        "happy_path": [
+          "Host accesses the listing creation tool and provides descriptive text, hourly pricing, and valid JPEG/PNG images under 10MB.",
+          "Host submits the listing for publication.",
+          "System validates the listing data, saves it to the database, and publishes it immediately to search results."
+        ],
+        "edge_cases": [
+          "Host uploads an image exceeding 10 megabytes, triggering a file size rejection error.",
+          "Host uploads an unsupported file format like GIF or BMP, triggering a format validation error."
+        ],
+        "state_machine": [
+          {
+            "from_state": "Draft",
+            "to_state": "Published",
+            "trigger_action": "PublishListing",
+            "guard_condition": "All required fields and valid images are provided"
+          },
+          {
+            "from_state": "Published",
+            "to_state": "Archived",
+            "trigger_action": "ArchiveListing",
+            "guard_condition": null
+          }
+        ]
+      },
+      {
+        "id": "FEAT-03",
+        "upstream_ids": [
+          "REQ-03"
+        ],
+        "module_name": "BookingManagement",
+        "name": "Instant Booking and Payment",
+        "description": "Allows guests to securely book an available desk and complete payment processing via integrated payment gateways.",
+        "happy_path": [
+          "Guest selects an available desk and initiates the booking process for a defined time period.",
+          "Guest enters payment details and submits payment through the integrated gateway.",
+          "System processes payment securely, creates the confirmed booking record, and dispatches a confirmation email within 30 seconds."
+        ],
+        "edge_cases": [
+          "Payment gateway declines the transaction, prompting the guest to use an alternative payment method.",
+          "Desk becomes unavailable concurrently during checkout, triggering a concurrency conflict error and releasing the lock."
+        ],
+        "state_machine": [
+          {
+            "from_state": "PendingPayment",
+            "to_state": "Confirmed",
+            "trigger_action": "CompletePayment",
+            "guard_condition": "Payment gateway returns successful authorization"
+          },
+          {
+            "from_state": "PendingPayment",
+            "to_state": "Cancelled",
+            "trigger_action": "FailPayment",
+            "guard_condition": "Payment gateway declines transaction or times out"
+          },
+          {
+            "from_state": "Confirmed",
+            "to_state": "Completed",
+            "trigger_action": "EndBookingPeriod",
+            "guard_condition": "Current time is past the booking end time"
+          }
+        ]
+      }
+    ],
+    "database_entities": [
+      {
+        "id": "TBL-01",
+        "upstream_ids": [
+          "FEAT-02"
+        ],
+        "table_name": "hosts",
+        "columns": [
+          {
+            "name": "id",
+            "data_type": "UUID",
+            "is_primary_key": true,
+            "is_nullable": false,
+            "is_unique": true,
+            "is_pii": false
+          },
+          {
+            "name": "name",
+            "data_type": "VARCHAR(255)",
+            "is_primary_key": false,
+            "is_nullable": false,
+            "is_unique": false,
+            "is_pii": true
+          },
+          {
+            "name": "email",
+            "data_type": "VARCHAR(255)",
+            "is_primary_key": false,
+            "is_nullable": false,
+            "is_unique": true,
+            "is_pii": true
+          },
+          {
+            "name": "created_at",
+            "data_type": "TIMESTAMPTZ",
+            "is_primary_key": false,
+            "is_nullable": false,
+            "is_unique": false,
+            "is_pii": false
+          }
+        ],
+        "relationships": [],
+        "indexes": [
+          "id",
+          "email"
+        ]
+      },
+      {
+        "id": "TBL-02",
+        "upstream_ids": [
+          "FEAT-01",
+          "FEAT-02"
+        ],
+        "table_name": "desks",
+        "columns": [
+          {
+            "name": "id",
+            "data_type": "UUID",
+            "is_primary_key": true,
+            "is_nullable": false,
+            "is_unique": true,
+            "is_pii": false
+          },
+          {
+            "name": "host_id",
+            "data_type": "UUID",
+            "is_primary_key": false,
+            "is_nullable": false,
+            "is_unique": false,
+            "is_pii": false
+          },
+          {
+            "name": "location",
+            "data_type": "VARCHAR(255)",
+            "is_primary_key": false,
+            "is_nullable": false,
+            "is_unique": false,
+            "is_pii": false
+          },
+          {
+            "name": "price_per_hour",
+            "data_type": "DECIMAL(10,2)",
+            "is_primary_key": false,
+            "is_nullable": false,
+            "is_unique": false,
+            "is_pii": false
+          },
+          {
+            "name": "status",
+            "data_type": "VARCHAR(50)",
+            "is_primary_key": false,
+            "is_nullable": false,
+            "is_unique": false,
+            "is_pii": false
+          },
+          {
+            "name": "created_at",
+            "data_type": "TIMESTAMPTZ",
+            "is_primary_key": false,
+            "is_nullable": false,
+            "is_unique": false,
+            "is_pii": false
+          }
+        ],
+        "relationships": [
+          {
+            "foreign_key_column": "host_id",
+            "references_entity": "hosts",
+            "references_column": "id",
+            "on_delete": "CASCADE"
+          }
+        ],
+        "indexes": [
+          "id",
+          "host_id",
+          "location",
+          "price_per_hour"
+        ]
+      },
+      {
+        "id": "TBL-03",
+        "upstream_ids": [
+          "FEAT-03"
+        ],
+        "table_name": "guests",
+        "columns": [
+          {
+            "name": "id",
+            "data_type": "UUID",
+            "is_primary_key": true,
+            "is_nullable": false,
+            "is_unique": true,
+            "is_pii": false
+          },
+          {
+            "name": "name",
+            "data_type": "VARCHAR(255)",
+            "is_primary_key": false,
+            "is_nullable": false,
+            "is_unique": false,
+            "is_pii": true
+          },
+          {
+            "name": "email",
+            "data_type": "VARCHAR(255)",
+            "is_primary_key": false,
+            "is_nullable": false,
+            "is_unique": true,
+            "is_pii": true
+          },
+          {
+            "name": "created_at",
+            "data_type": "TIMESTAMPTZ",
+            "is_primary_key": false,
+            "is_nullable": false,
+            "is_unique": false,
+            "is_pii": false
+          }
+        ],
+        "relationships": [],
+        "indexes": [
+          "id",
+          "email"
+        ]
+      },
+      {
+        "id": "TBL-04",
+        "upstream_ids": [
+          "FEAT-03"
+        ],
+        "table_name": "bookings",
+        "columns": [
+          {
+            "name": "id",
+            "data_type": "UUID",
+            "is_primary_key": true,
+            "is_nullable": false,
+            "is_unique": true,
+            "is_pii": false
+          },
+          {
+            "name": "desk_id",
+            "data_type": "UUID",
+            "is_primary_key": false,
+            "is_nullable": false,
+            "is_unique": false,
+            "is_pii": false
+          },
+          {
+            "name": "guest_id",
+            "data_type": "UUID",
+            "is_primary_key": false,
+            "is_nullable": false,
+            "is_unique": false,
+            "is_pii": false
+          },
+          {
+            "name": "start_time",
+            "data_type": "TIMESTAMPTZ",
+            "is_primary_key": false,
+            "is_nullable": false,
+            "is_unique": false,
+            "is_pii": false
+          },
+          {
+            "name": "end_time",
+            "data_type": "TIMESTAMPTZ",
+            "is_primary_key": false,
+            "is_nullable": false,
+            "is_unique": false,
+            "is_pii": false
+          },
+          {
+            "name": "status",
+            "data_type": "VARCHAR(50)",
+            "is_primary_key": false,
+            "is_nullable": false,
+            "is_unique": false,
+            "is_pii": false
+          },
+          {
+            "name": "created_at",
+            "data_type": "TIMESTAMPTZ",
+            "is_primary_key": false,
+            "is_nullable": false,
+            "is_unique": false,
+            "is_pii": false
+          }
+        ],
+        "relationships": [
+          {
+            "foreign_key_column": "desk_id",
+            "references_entity": "desks",
+            "references_column": "id",
+            "on_delete": "RESTRICT"
+          },
+          {
+            "foreign_key_column": "guest_id",
+            "references_entity": "guests",
+            "references_column": "id",
+            "on_delete": "RESTRICT"
+          }
+        ],
+        "indexes": [
+          "id",
+          "desk_id",
+          "guest_id",
+          "start_time",
+          "end_time"
+        ]
+      }
+    ],
+    "endpoints": [
+      {
+        "id": "EP-01",
+        "upstream_ids": [
+          "FEAT-01",
+          "TBL-02"
+        ],
+        "http_method": "GET",
+        "path": "/api/v1/desks",
+        "summary": "Search and filter available desks",
+        "allowed_actor_ids": [
+          "ACT-01",
+          "ACT-02",
+          "ACT-03"
+        ],
+        "is_idempotent": true,
+        "request_dto_schema": null,
+        "response_dto_schema": [
+          {
+            "name": "id",
+            "field_type": "UUID",
+            "required": true,
+            "description": "Unique identifier of the desk"
+          },
+          {
+            "name": "location",
+            "field_type": "string",
+            "required": true,
+            "description": "Geographic location of the desk"
+          },
+          {
+            "name": "price_per_hour",
+            "field_type": "number",
+            "required": true,
+            "description": "Hourly price for renting the desk"
+          },
+          {
+            "name": "status",
+            "field_type": "string",
+            "required": true,
+            "description": "Current status of the desk"
+          }
+        ],
+        "error_codes": [
+          400,
+          401,
+          403
+        ]
+      },
+      {
+        "id": "EP-02",
+        "upstream_ids": [
+          "FEAT-02",
+          "TBL-02"
+        ],
+        "http_method": "POST",
+        "path": "/api/v1/desks",
+        "summary": "Create a new desk listing",
+        "allowed_actor_ids": [
+          "ACT-02",
+          "ACT-03"
+        ],
+        "is_idempotent": false,
+        "request_dto_schema": [
+          {
+            "name": "host_id",
+            "field_type": "UUID",
+            "required": true,
+            "description": "ID of the host creating the listing"
+          },
+          {
+            "name": "location",
+            "field_type": "string",
+            "required": true,
+            "description": "Location description"
+          },
+          {
+            "name": "price_per_hour",
+            "field_type": "number",
+            "required": true,
+            "description": "Price per hour"
+          }
+        ],
+        "response_dto_schema": [
+          {
+            "name": "id",
+            "field_type": "UUID",
+            "required": true,
+            "description": "Created desk ID"
+          },
+          {
+            "name": "status",
+            "field_type": "string",
+            "required": true,
+            "description": "Initial status"
+          }
+        ],
+        "error_codes": [
+          400,
+          401,
+          403,
+          422
+        ]
+      },
+      {
+        "id": "EP-03",
+        "upstream_ids": [
+          "FEAT-03",
+          "TBL-04"
+        ],
+        "http_method": "POST",
+        "path": "/api/v1/bookings",
+        "summary": "Create a booking and process payment",
+        "allowed_actor_ids": [
+          "ACT-01"
+        ],
+        "is_idempotent": false,
+        "request_dto_schema": [
+          {
+            "name": "desk_id",
+            "field_type": "UUID",
+            "required": true,
+            "description": "ID of the desk to book"
+          },
+          {
+            "name": "guest_id",
+            "field_type": "UUID",
+            "required": true,
+            "description": "ID of the guest making the booking"
+          },
+          {
+            "name": "start_time",
+            "field_type": "string",
+            "required": true,
+            "description": "Booking start time timestamp"
+          },
+          {
+            "name": "end_time",
+            "field_type": "string",
+            "required": true,
+            "description": "Booking end time timestamp"
+          }
+        ],
+        "response_dto_schema": [
+          {
+            "name": "id",
+            "field_type": "UUID",
+            "required": true,
+            "description": "Booking ID"
+          },
+          {
+            "name": "status",
+            "field_type": "string",
+            "required": true,
+            "description": "Booking status"
+          }
+        ],
+        "error_codes": [
+          400,
+          401,
+          403,
+          409,
+          422
+        ]
+      },
+      {
+        "id": "EP-04",
+        "upstream_ids": [
+          "FEAT-02",
+          "TBL-01"
+        ],
+        "http_method": "GET",
+        "path": "/api/v1/hosts/{host_id}",
+        "summary": "Retrieve host details",
+        "allowed_actor_ids": [
+          "ACT-02",
+          "ACT-03"
+        ],
+        "is_idempotent": true,
+        "request_dto_schema": null,
+        "response_dto_schema": [
+          {
+            "name": "id",
+            "field_type": "UUID",
+            "required": true,
+            "description": "Host ID"
+          },
+          {
+            "name": "name",
+            "field_type": "string",
+            "required": true,
+            "description": "Host name"
+          },
+          {
+            "name": "email",
+            "field_type": "string",
+            "required": true,
+            "description": "Host email"
+          }
+        ],
+        "error_codes": [
+          401,
+          403,
+          404
+        ]
+      },
+      {
+        "id": "EP-05",
+        "upstream_ids": [
+          "FEAT-03",
+          "TBL-03"
+        ],
+        "http_method": "GET",
+        "path": "/api/v1/guests/{guest_id}",
+        "summary": "Retrieve guest profile",
+        "allowed_actor_ids": [
+          "ACT-01",
+          "ACT-03"
+        ],
+        "is_idempotent": true,
+        "request_dto_schema": null,
+        "response_dto_schema": [
+          {
+            "name": "id",
+            "field_type": "UUID",
+            "required": true,
+            "description": "Guest ID"
+          },
+          {
+            "name": "name",
+            "field_type": "string",
+            "required": true,
+            "description": "Guest name"
+          },
+          {
+            "name": "email",
+            "field_type": "string",
+            "required": true,
+            "description": "Guest email"
+          }
+        ],
+        "error_codes": [
+          401,
+          403,
+          404
+        ]
+      }
+    ],
+    "validation_reports": [
+      {
+        "gate_name": "GATE_1",
+        "status": "PASSED",
+        "defects": [],
+        "traceability_coverage_percent": 100.0
+      },
+      {
+        "gate_name": "GATE_2",
+        "status": "PASSED",
+        "defects": [],
+        "traceability_coverage_percent": 100.0
+      }
+    ],
+    "human_approved": false,
+    "forced_approval": false,
+    "human_feedback_notes": null
+  },
+  "compiled_sql": "CREATE TABLE hosts (\n  id UUID PRIMARY KEY,\n  name VARCHAR(255) NOT NULL,\n  email VARCHAR(255) NOT NULL UNIQUE,\n  created_at TIMESTAMPTZ NOT NULL\n);\n\nCREATE TABLE desks (\n  id UUID PRIMARY KEY,\n  host_id UUID NOT NULL,\n  location VARCHAR(255) NOT NULL,\n  price_per_hour DECIMAL(10,2) NOT NULL,\n  status VARCHAR(50) NOT NULL,\n  created_at TIMESTAMPTZ NOT NULL,\n  FOREIGN KEY (host_id) REFERENCES hosts(id) ON DELETE CASCADE\n);\n\nCREATE TABLE guests (\n  id UUID PRIMARY KEY,\n  name VARCHAR(255) NOT NULL,\n  email VARCHAR(255) NOT NULL UNIQUE,\n  created_at TIMESTAMPTZ NOT NULL\n);\n\nCREATE TABLE bookings (\n  id UUID PRIMARY KEY,\n  desk_id UUID NOT NULL,\n  guest_id UUID NOT NULL,\n  start_time TIMESTAMPTZ NOT NULL,\n  end_time TIMESTAMPTZ NOT NULL,\n  status VARCHAR(50) NOT NULL,\n  created_at TIMESTAMPTZ NOT NULL,\n  FOREIGN KEY (desk_id) REFERENCES desks(id) ON DELETE RESTRICT,\n  FOREIGN KEY (guest_id) REFERENCES guests(id) ON DELETE RESTRICT\n);",
+  "compiled_openapi": {
+    "openapi": "3.1.0",
+    "info": {
+      "title": "Specsmith Generated API",
+      "version": "v1"
+    },
+    "paths": {
+      "/api/v1/desks": {
+        "get": {
+          "operationId": "EP-01",
+          "summary": "Search and filter available desks",
+          "x-allowed-actors": [
+            "ACT-01",
+            "ACT-02",
+            "ACT-03"
+          ],
+          "x-idempotent": true,
+          "responses": {
+            "200": {
+              "description": "Success",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "UUID",
+                        "description": "Unique identifier of the desk"
+                      },
+                      "location": {
+                        "type": "string",
+                        "description": "Geographic location of the desk"
+                      },
+                      "price_per_hour": {
+                        "type": "number",
+                        "description": "Hourly price for renting the desk"
+                      },
+                      "status": {
+                        "type": "string",
+                        "description": "Current status of the desk"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "post": {
+          "operationId": "EP-02",
+          "summary": "Create a new desk listing",
+          "x-allowed-actors": [
+            "ACT-02",
+            "ACT-03"
+          ],
+          "x-idempotent": false,
+          "responses": {
+            "200": {
+              "description": "Success",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "UUID",
+                        "description": "Created desk ID"
+                      },
+                      "status": {
+                        "type": "string",
+                        "description": "Initial status"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "host_id": {
+                      "type": "UUID",
+                      "description": "ID of the host creating the listing"
+                    },
+                    "location": {
+                      "type": "string",
+                      "description": "Location description"
+                    },
+                    "price_per_hour": {
+                      "type": "number",
+                      "description": "Price per hour"
+                    }
+                  },
+                  "required": [
+                    "host_id",
+                    "location",
+                    "price_per_hour"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/v1/bookings": {
+        "post": {
+          "operationId": "EP-03",
+          "summary": "Create a booking and process payment",
+          "x-allowed-actors": [
+            "ACT-01"
+          ],
+          "x-idempotent": false,
+          "responses": {
+            "200": {
+              "description": "Success",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "UUID",
+                        "description": "Booking ID"
+                      },
+                      "status": {
+                        "type": "string",
+                        "description": "Booking status"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "desk_id": {
+                      "type": "UUID",
+                      "description": "ID of the desk to book"
+                    },
+                    "guest_id": {
+                      "type": "UUID",
+                      "description": "ID of the guest making the booking"
+                    },
+                    "start_time": {
+                      "type": "string",
+                      "description": "Booking start time timestamp"
+                    },
+                    "end_time": {
+                      "type": "string",
+                      "description": "Booking end time timestamp"
+                    }
+                  },
+                  "required": [
+                    "desk_id",
+                    "guest_id",
+                    "start_time",
+                    "end_time"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/v1/hosts/{host_id}": {
+        "get": {
+          "operationId": "EP-04",
+          "summary": "Retrieve host details",
+          "x-allowed-actors": [
+            "ACT-02",
+            "ACT-03"
+          ],
+          "x-idempotent": true,
+          "responses": {
+            "200": {
+              "description": "Success",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "UUID",
+                        "description": "Host ID"
+                      },
+                      "name": {
+                        "type": "string",
+                        "description": "Host name"
+                      },
+                      "email": {
+                        "type": "string",
+                        "description": "Host email"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "/api/v1/guests/{guest_id}": {
+        "get": {
+          "operationId": "EP-05",
+          "summary": "Retrieve guest profile",
+          "x-allowed-actors": [
+            "ACT-01",
+            "ACT-03"
+          ],
+          "x-idempotent": true,
+          "responses": {
+            "200": {
+              "description": "Success",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "UUID",
+                        "description": "Guest ID"
+                      },
+                      "name": {
+                        "type": "string",
+                        "description": "Guest name"
+                      },
+                      "email": {
+                        "type": "string",
+                        "description": "Guest email"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

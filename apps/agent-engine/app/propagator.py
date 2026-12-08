@@ -68,7 +68,10 @@ class DAGChangePropagator:
             if endpoint_affected:
                 stale_endpoints.add(ep.id)
 
+        stale_actors: Set[str] = {i for i in modified_ids if i.startswith("ACT-")}
+
         return {
+            "stale_actors": stale_actors,
             "stale_requirements": stale_requirements,
             "stale_features": stale_features,
             "stale_tables": stale_tables,
@@ -89,6 +92,11 @@ class DAGChangePropagator:
         - Returns the combined list sorted deterministically by .id.
         """
         merged_map: Dict[str, T] = {}
+        existing_ids: Set[str] = {
+            item_id
+            for item in existing_items
+            if (item_id := getattr(item, "id", None)) is not None
+        }
 
         # 1. Keep untouched existing items
         for item in existing_items:
@@ -96,8 +104,15 @@ class DAGChangePropagator:
             if item_id and item_id not in stale_ids:
                 merged_map[item_id] = item
 
-        # 2. Add / overwrite with new items (stale replacements or newly introduced items)
-        for item in new_items:
+        # 2. Filter new_items BEFORE merging: only accept items in stale_ids or brand-new IDs
+        filtered_new_items = [
+            item
+            for item in new_items
+            if (item_id := getattr(item, "id", None)) is not None
+            and (item_id in stale_ids or item_id not in existing_ids)
+        ]
+
+        for item in filtered_new_items:
             item_id = getattr(item, "id", None)
             if item_id:
                 merged_map[item_id] = item

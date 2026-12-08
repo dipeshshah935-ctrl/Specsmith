@@ -1,3 +1,4 @@
+import json
 from typing import Any, Dict, List, Optional, Set
 from app.agents.base import invoke_structured_agent
 from app.config import EngineSettings
@@ -16,14 +17,16 @@ DATABASE_SYSTEM_PROMPT = """You are a Principal Database Architect designing rel
 
 Using ONLY the Glossary and Features provided:
 1. Deterministic IDs: Assign IDs strictly matching pattern ^TBL-\\d{2,4}$ (e.g. 'TBL-01', 'TBL-02').
-2. Naming Conventions: Use snake_case plural table names matching ^[a-z][a-z0-9_]*$ (e.g. 'orders', 'order_items', 'workspaces').
-3. Primary Keys: Every table must have at least one column marked with is_primary_key=True.
-4. Bidirectional Traceability: Link every table's upstream_ids to at least one valid FEAT-*.id. Every feature must be supported.
-5. Explicit Foreign Keys: For relational integrity, define foreign keys with on_delete ('RESTRICT', 'CASCADE', or 'SET NULL').
+2. Complete Normalized 3NF Schema: Generate a thorough production schema covering users/accounts (if actors exist), core domain entities, join/child tables, and transaction/audit tables — NEVER produce a toy 3-table summary.
+3. Naming Conventions: Use snake_case plural table names matching ^[a-z][a-z0-9_]*$ (e.g. 'orders', 'order_items', 'workspaces').
+4. Primary Keys: Every table must have at least one column marked with is_primary_key=True.
+5. Bidirectional Traceability: Link every table's upstream_ids to at least one valid FEAT-*.id. Every feature must be supported.
+6. Explicit Foreign Keys: For relational integrity, define foreign keys with on_delete ('RESTRICT', 'CASCADE', or 'SET NULL').
    The foreign_key_column MUST exist in the table's own columns and MUST be included in the table's indexes list.
-6. Privacy by Design: Mark sensitive or personally identifiable data columns with is_pii=True.
-7. Indexing Strategy: Declare single or composite indexes in the indexes list for primary keys, foreign keys, and frequently queried columns.
-8. Selective Regeneration & Defect Resolution: When stale_tables IDs are provided, regenerate ONLY those stale items while preserving their IDs. When retry_defects are provided, resolve every identified defect in the regenerated specifications.
+7. Privacy by Design: Mark sensitive or personally identifiable data columns with is_pii=True.
+8. Indexing Strategy: Declare single or composite indexes in the indexes list for primary keys, foreign keys, and frequently queried columns.
+9. Concrete Sample Documents: Populate `sample_document_json` for EVERY table as a realistic, formatted JSON string representing one stored record.
+10. Selective Regeneration & Defect Resolution: When stale_tables IDs are provided, regenerate ONLY those stale items while preserving their IDs. When retry_defects are provided, resolve every identified defect in the regenerated specifications.
 """
 
 
@@ -82,6 +85,15 @@ def _mock_database_architect(payload: Dict[str, Any]) -> DatabaseArchitectOutput
                 ],
                 relationships=[],
                 indexes=["id", "customer_id", "status"],
+                sample_document_json=json.dumps(
+                    {
+                        "id": "550e8400-e29b-41d4-a716-446655440000",
+                        "customer_id": "9a1f2c3d-4e5b-6789-0abc-def123456789",
+                        "status": "PENDING",
+                        "created_at": "2026-12-08T10:15:30Z",
+                    },
+                    indent=2,
+                ),
             ),
             DatabaseEntity(
                 id="TBL-02",
@@ -138,6 +150,16 @@ def _mock_database_architect(payload: Dict[str, Any]) -> DatabaseArchitectOutput
                     )
                 ],
                 indexes=["id", "order_id"],
+                sample_document_json=json.dumps(
+                    {
+                        "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+                        "order_id": "550e8400-e29b-41d4-a716-446655440000",
+                        "product_name": "Enterprise Workspace Seat",
+                        "quantity": 2,
+                        "unit_price": "49.99",
+                    },
+                    indent=2,
+                ),
             ),
         ]
 

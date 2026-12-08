@@ -13,8 +13,8 @@ def client():
 
 class TestOrchestratorFlow:
     def test_full_happy_path_start_to_completion(self, client):
-        """Test full happy path: Start -> Checkpoint 1 (APPROVE) -> Checkpoint 2 (APPROVE) -> COMPLETED."""
-        # 1. Start project -> advances to Checkpoint 1
+        """Test full happy path: Start -> CLARIFICATION_INTERVIEW -> ANSWER_CLARIFICATIONS -> GATE_1_REVIEW -> APPROVE -> GATE_2_REVIEW -> APPROVE -> COMPLETED."""
+        # 1. Start project -> pauses at CLARIFICATION_INTERVIEW
         start_payload = {
             "user_initial_prompt": "Build an enterprise cloud project management platform."
         }
@@ -22,14 +22,34 @@ class TestOrchestratorFlow:
         assert res_start.status_code == 201, res_start.text
         start_data = res_start.json()
         pid = start_data["project_id"]
-        assert start_data["active_checkpoint"] == "GATE_1_REVIEW"
+        assert start_data["active_checkpoint"] == "CLARIFICATION_INTERVIEW"
         assert start_data["state"]["version"] == 1
+        assert start_data["state"]["clarification_completed"] is False
+        assert len(start_data["state"]["clarification_qa"]) >= 4
         assert len(start_data["state"]["requirements"]) >= 2
-        assert len(start_data["state"]["features"]) >= 2
-        assert len(start_data["state"]["database_entities"]) == 0
-        assert len(start_data["state"]["endpoints"]) == 0
+        assert len(start_data["state"]["features"]) == 0
 
-        # 2. Approve Checkpoint 1 -> advances through Architecture to Checkpoint 2
+        # 2. Answer clarifications -> expands requirements & runs ProductArchitect -> pauses at GATE_1_REVIEW
+        qa_list = start_data["state"]["clarification_qa"]
+        res_clarify = client.post(
+            f"/orchestrator/{pid}/resume",
+            json={
+                "action": "ANSWER_CLARIFICATIONS",
+                "clarification_answers": [
+                    {"question": qa_list[0]["question"], "answer": "Enforce TOTP MFA for admins."},
+                    {"question": qa_list[1]["question"], "answer": "Use Stripe with USD settlement."},
+                ],
+            },
+        )
+        assert res_clarify.status_code == 200, res_clarify.text
+        cp1_data = res_clarify.json()
+        assert cp1_data["active_checkpoint"] == "GATE_1_REVIEW"
+        assert cp1_data["state"]["clarification_completed"] is True
+        assert len(cp1_data["state"]["features"]) >= 2
+        assert len(cp1_data["state"]["database_entities"]) == 0
+        assert len(cp1_data["state"]["endpoints"]) == 0
+
+        # 3. Approve Checkpoint 1 -> advances through Architecture to Checkpoint 2
         res_cp2 = client.post(
             f"/orchestrator/{pid}/resume",
             json={"action": "APPROVE"},
@@ -41,7 +61,7 @@ class TestOrchestratorFlow:
         assert len(cp2_data["state"]["database_entities"]) >= 2
         assert len(cp2_data["state"]["endpoints"]) >= 4
 
-        # 3. Approve Checkpoint 2 -> completes the workflow
+        # 4. Approve Checkpoint 2 -> completes the workflow
         res_done = client.post(
             f"/orchestrator/{pid}/resume",
             json={"action": "APPROVE"},
@@ -52,7 +72,7 @@ class TestOrchestratorFlow:
         assert done_data["state"]["current_phase"] == "COMPLETED"
         assert done_data["state"]["human_approved"] is True
 
-        # 4. Verify state and versions endpoints
+        # 5. Verify state and versions endpoints
         res_state = client.get(f"/orchestrator/{pid}/state")
         assert res_state.status_code == 200
         assert res_state.json()["state"]["current_phase"] == "COMPLETED"
@@ -66,12 +86,13 @@ class TestOrchestratorFlow:
 
         reflects feedback on REQ-01 while REQ-02 is preserved, and /versions returns both v1 and v2.
         """
-        # 1. Advance to Checkpoint 2 (v1)
+        # 1. Advance through Clarification -> Gate 1 -> Gate 2 (v1)
         res_start = client.post(
             "/orchestrator/start",
             json={"user_initial_prompt": "Build a zero-trust identity and access management system."},
         )
         pid = res_start.json()["project_id"]
+        client.post(f"/orchestrator/{pid}/resume", json={"action": "SKIP_CLARIFICATIONS"})
 
         res_cp2 = client.post(f"/orchestrator/{pid}/resume", json={"action": "APPROVE"})
         assert res_cp2.json()["active_checkpoint"] == "GATE_2_REVIEW"
@@ -100,13 +121,13 @@ class TestOrchestratorFlow:
         assert f"[Revised: {feedback}]" in req01["description"]
         assert f"[Revised: {feedback}]" not in req02["description"]
 
-        # 4. Verify /versions returns both v1 and v2 snapshots
+        # 4. Verify /versions preserves both v1 and v2 snapshots across phases
         res_versions = client.get(f"/orchestrator/{pid}/versions")
         assert res_versions.status_code == 200
         versions = res_versions.json()
-        assert len(versions) == 2
-        assert versions[0]["version"] == 1
-        assert versions[1]["version"] == 2
+        assert len(versions) >= 2
+        assert any(v["version"] == 1 for v in versions)
+        assert any(v["version"] == 2 for v in versions)
 
     def test_auto_retry_circuit_breaker_halts_at_max_2(self, client, monkeypatch):
         """Monkeypatch product_architect to produce an orphan requirement defect,
@@ -123,13 +144,19 @@ class TestOrchestratorFlow:
 
         monkeypatch.setattr(orch_module, "run_product_architect", failing_product_architect)
 
-        res = client.post(
+        res_start = client.post(
             "/orchestrator/start",
             json={"user_initial_prompt": "Build an e-commerce platform with automated refunds."},
         )
-        assert res.status_code == 201, res.text
+        assert res_start.status_code == 201, res_start.text
+        pid = res_start.json()["project_id"]
+
+        res = client.post(
+            f"/orchestrator/{pid}/resume",
+            json={"action": "SKIP_CLARIFICATIONS"},
+        )
+        assert res.status_code == 200, res.text
         data = res.json()
-        pid = data["project_id"]
 
         # Verify it halted and escalated to human checkpoint 1
         assert data["active_checkpoint"] == "GATE_1_REVIEW"
@@ -167,6 +194,7 @@ class TestOrchestratorFlow:
         assert "modified_ids cannot be empty" in err_400["detail"]
 
         # 3. 409 Conflict when attempting to resume an already COMPLETED project
+        client.post(f"/orchestrator/{pid}/resume", json={"action": "SKIP_CLARIFICATIONS"})
         client.post(f"/orchestrator/{pid}/resume", json={"action": "APPROVE"})
         client.post(f"/orchestrator/{pid}/resume", json={"action": "APPROVE"})
 
@@ -214,6 +242,7 @@ class TestOrchestratorFlow:
             json={"user_initial_prompt": "Platform with deliberate blocking defect"},
         )
         pid = res_start.json()["project_id"]
+        client.post(f"/orchestrator/{pid}/resume", json={"action": "SKIP_CLARIFICATIONS"})
 
         # Attempt to APPROVE without force_approve
         res_fail = client.post(f"/orchestrator/{pid}/resume", json={"action": "APPROVE"})
@@ -241,6 +270,7 @@ class TestOrchestratorFlow:
             json={"user_initial_prompt": "Build an e-commerce platform."},
         )
         pid = res_start.json()["project_id"]
+        client.post(f"/orchestrator/{pid}/resume", json={"action": "SKIP_CLARIFICATIONS"})
         client.post(f"/orchestrator/{pid}/resume", json={"action": "APPROVE"})
 
         # 2. Revise REQ-01 at Checkpoint 2
@@ -279,4 +309,76 @@ class TestOrchestratorFlow:
         endpoints = data_cp2["state"]["endpoints"]
         ep01 = next(e for e in endpoints if e["id"] == "EP-01")
         assert f"[Revised: {feedback}]" in ep01["summary"]
+
+    def test_gate_1_feedback_notes_cleared_after_approve_no_leak_to_db_api(self, client):
+        """Gate 1 feedback notes must be cleared on APPROVE and not leak into DB/API agents."""
+        res_start = client.post(
+            "/orchestrator/start",
+            json={"user_initial_prompt": "Build an inventory management platform."},
+        )
+        pid = res_start.json()["project_id"]
+        client.post(f"/orchestrator/{pid}/resume", json={"action": "SKIP_CLARIFICATIONS"})
+
+        # Revise REQ-01 at Gate 1
+        gate1_note = "Clarify SKU barcode format"
+        res_rev = client.post(
+            f"/orchestrator/{pid}/resume",
+            json={
+                "action": "REVISE",
+                "modified_ids": ["REQ-01"],
+                "feedback_notes": gate1_note,
+            },
+        )
+        assert res_rev.status_code == 200
+        assert res_rev.json()["active_checkpoint"] == "GATE_1_REVIEW"
+
+        # Approve Gate 1 -> advances to Gate 2
+        res_cp2 = client.post(
+            f"/orchestrator/{pid}/resume",
+            json={"action": "APPROVE"},
+        )
+        assert res_cp2.status_code == 200
+        cp2_state = res_cp2.json()["state"]
+        assert cp2_state["human_feedback_notes"] is None
+        for ep in cp2_state["endpoints"]:
+            assert gate1_note not in ep["summary"]
+        for tbl in cp2_state["database_entities"]:
+            assert not any(c["name"] == "revised_notes" for c in tbl["columns"])
+
+    def test_gate_1_and_gate_2_snapshots_preserved_without_overwriting(self, client):
+        """Append-only version_history preserves both GATE_1_REVIEW and GATE_2_REVIEW snapshots per version."""
+        res_start = client.post(
+            "/orchestrator/start",
+            json={"user_initial_prompt": "Build a collaborative document editor."},
+        )
+        pid = res_start.json()["project_id"]
+        client.post(f"/orchestrator/{pid}/resume", json={"action": "SKIP_CLARIFICATIONS"})
+
+        # Approve Gate 1 -> reaches Gate 2 (v1)
+        res_cp2 = client.post(f"/orchestrator/{pid}/resume", json={"action": "APPROVE"})
+        assert res_cp2.status_code == 200
+
+        # Revise REQ-01 at Gate 2 -> creates v2 at Gate 1
+        res_rev = client.post(
+            f"/orchestrator/{pid}/resume",
+            json={
+                "action": "REVISE",
+                "modified_ids": ["REQ-01"],
+                "feedback_notes": "Add real-time presence indicators",
+            },
+        )
+        assert res_rev.status_code == 200
+        assert res_rev.json()["state"]["version"] == 2
+
+        # Approve Gate 1 (v2) -> reaches Gate 2 (v2)
+        res_cp2_v2 = client.post(f"/orchestrator/{pid}/resume", json={"action": "APPROVE"})
+        assert res_cp2_v2.status_code == 200
+
+        versions = client.get(f"/orchestrator/{pid}/versions").json()
+        keys = {(v["version"], v["current_phase"]) for v in versions}
+        assert (1, "GATE_1_REVIEW") in keys
+        assert (1, "GATE_2_REVIEW") in keys
+        assert (2, "GATE_1_REVIEW") in keys
+        assert (2, "GATE_2_REVIEW") in keys
+
 

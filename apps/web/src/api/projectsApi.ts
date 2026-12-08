@@ -80,9 +80,11 @@ export async function getProject(projectId: string): Promise<ProjectRecord> {
 export async function reviewProjectAsync(
   projectId: string,
   payload: {
-    action: "APPROVE" | "REVISE";
+    action: "APPROVE" | "REVISE" | "ANSWER_CLARIFICATIONS" | "SKIP_CLARIFICATIONS";
+    revision_type?: "ARTIFACT_EDIT" | "CLARIFICATION_ANSWER";
     modified_ids?: string[];
     feedback_notes?: string;
+    clarification_answers?: Array<{ question: string; answer: string }>;
     force_approve?: boolean;
   }
 ): Promise<ProjectRecord> {
@@ -101,6 +103,15 @@ export async function getProjectVersions(
 ): Promise<ProjectBlueprintState[]> {
   return requestJson<ProjectBlueprintState[]>(
     `/api/projects/${encodeURIComponent(projectId)}/versions`
+  );
+}
+
+export async function retryProjectAsync(
+  projectId: string
+): Promise<{ projectId: string; job_status: string }> {
+  return requestJson<{ projectId: string; job_status: string }>(
+    `/api/projects/${encodeURIComponent(projectId)}/retry`,
+    { method: "POST" }
   );
 }
 

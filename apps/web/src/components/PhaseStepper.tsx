@@ -10,6 +10,7 @@ interface PhaseStepperProps {
 }
 
 const STAGES: { key: ProjectPhase; label: string }[] = [
+  { key: "CLARIFICATION_INTERVIEW", label: "Clarify Idea" },
   { key: "DISCOVERY", label: "Discovery" },
   { key: "GATE_1_REVIEW", label: "Gate 1 Review" },
   { key: "ARCHITECTURE", label: "Architecture" },
@@ -64,7 +65,7 @@ export function PhaseStepper({
         )}
       </div>
 
-      <ol className="grid grid-cols-1 gap-2 sm:grid-cols-5">
+      <ol className="grid grid-cols-1 gap-2 sm:grid-cols-3 lg:grid-cols-6">
         {STAGES.map((stage, idx) => {
           const isCompleted =
             currentPhase === "COMPLETED" ? true : idx < currentIdx;

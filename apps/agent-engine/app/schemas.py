@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, List, Optional, Set, TypedDict
+from typing import Any, Dict, List, Literal, Optional, Set, TypedDict
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -22,6 +22,7 @@ class StrictContractModel(BaseModel):
 # =====================================================================
 
 class ProjectPhase(str, Enum):
+    CLARIFICATION_INTERVIEW = "CLARIFICATION_INTERVIEW"
     DISCOVERY = "DISCOVERY"
     GATE_1_REVIEW = "GATE_1_REVIEW"
     ARCHITECTURE = "ARCHITECTURE"
@@ -67,6 +68,11 @@ class OnDeleteAction(str, Enum):
 class GlossaryTerm(StrictContractModel):
     term: str = Field(min_length=2, description="Canonical domain noun e.g. 'Workspace', 'Tenant'")
     definition: str = Field(min_length=2, description="Exact ubiquitous language definition")
+
+
+class ClarificationQA(StrictContractModel):
+    question: str = Field(min_length=1)
+    answer: Optional[str] = None
 
 
 class Actor(StrictContractModel):
@@ -185,6 +191,10 @@ class DatabaseEntity(StrictContractModel):
     )
     relationships: List[EntityRelationship] = Field(default_factory=list)
     indexes: List[str] = Field(default_factory=list, description="Single or composite index definitions")
+    sample_document_json: Optional[str] = Field(
+        default=None,
+        description="Concrete JSON example of how one record/document looks in storage",
+    )
 
 
 class DatabaseArchitectOutput(StrictContractModel):
@@ -224,6 +234,14 @@ class EndpointSpec(StrictContractModel):
     is_idempotent: bool = Field(default=False)
     request_dto_schema: Optional[List[DTOField]] = None
     response_dto_schema: List[DTOField] = Field(default_factory=list)
+    request_example_json: Optional[str] = Field(
+        default=None,
+        description="Concrete sample JSON request body",
+    )
+    response_example_json: Optional[str] = Field(
+        default=None,
+        description="Concrete sample JSON response body",
+    )
     error_codes: List[int] = Field(
         default_factory=lambda: [400, 401, 403, 404, 500],
         description="Standard HTTP error codes e.g. [400, 401, 403, 404, 409]",
@@ -241,7 +259,12 @@ class APIArchitectOutput(StrictContractModel):
 class ValidationDefect(StrictContractModel):
     rule_code: str = Field(description="e.g. ERR_ORPHAN_REQUIREMENT, ERR_DANGLING_FOREIGN_KEY")
     severity: DefectSeverity
-    target_agent: str = Field(
+    target_agent: Literal[
+        "RequirementAnalyst",
+        "ProductArchitect",
+        "DatabaseArchitect",
+        "APIArchitect",
+    ] = Field(
         description="RequirementAnalyst | ProductArchitect | DatabaseArchitect | APIArchitect",
     )
     target_item_id: Optional[str] = None
@@ -276,12 +299,15 @@ class ProjectBlueprintState(StrictContractModel):
     requirements: List[Requirement] = Field(default_factory=list)
     assumptions: List[str] = Field(default_factory=list)
     clarifying_questions: List[str] = Field(default_factory=list)
+    clarification_qa: List[ClarificationQA] = Field(default_factory=list)
+    clarification_completed: bool = False
     features: List[Feature] = Field(default_factory=list)
     database_entities: List[DatabaseEntity] = Field(default_factory=list)
     endpoints: List[EndpointSpec] = Field(default_factory=list)
     validation_reports: List[ValidationReport] = Field(default_factory=list)
 
     human_approved: bool = False
+    forced_approval: bool = False
     human_feedback_notes: Optional[str] = None
 
 

@@ -80,20 +80,30 @@ def invoke_structured_agent(
         HumanMessage(content=json.dumps(user_payload, indent=2, default=str)),
     ]
 
-    # Up to 1 self-healing retry on ValidationError or None output
+    # Up to 1 self-healing retry on ValidationError, ValueError, or parser Exception
+    attempt_messages = list(messages)
     for validation_attempt in range(2):
         try:
-            result = _invoke_with_backoff(structured_llm, messages)
+            result = _invoke_with_backoff(structured_llm, attempt_messages)
             if result is None:
-                if validation_attempt == 0:
-                    continue
-                raise ValueError(f"Structured output model returned None for {schema_cls.__name__}")
+                raise ValueError(
+                    f"Structured output model returned None for {schema_cls.__name__}"
+                )
 
-            dumped_result = result.model_dump() if isinstance(result, BaseModel) else result
+            dumped_result = (
+                result.model_dump() if isinstance(result, BaseModel) else result
+            )
             return schema_cls.model_validate(dumped_result)
-        except ValidationError:
-            if validation_attempt == 0:
-                continue
-            raise
+        except (ValidationError, ValueError, Exception) as err:
+            if _is_transient_error(err) or validation_attempt == 1:
+                raise
+            attempt_messages.append(
+                HumanMessage(
+                    content=(
+                        f"Your previous output failed schema/parser validation: {err}. "
+                        "Fix it and return valid JSON matching the schema."
+                    )
+                )
+            )
 
     raise ValueError(f"Structured output invocation failed for {schema_cls.__name__}")

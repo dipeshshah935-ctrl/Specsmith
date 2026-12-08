@@ -4,6 +4,7 @@ from app.config import EngineSettings
 from app.propagator import DAGChangePropagator
 from app.schemas import (
     Actor,
+    ClarificationQA,
     GlossaryTerm,
     Priority,
     ProjectBlueprintState,
@@ -14,22 +15,23 @@ from app.schemas import (
 
 REQUIREMENTS_SYSTEM_PROMPT = """You are a Principal Requirements Engineer adhering strictly to IEEE 830 / ISO 29148 standards.
 
-Given the product concept, domain constraints, and optional revision notes:
+Given the product concept, domain constraints, clarification_qa, and optional revision notes:
 1. Ubiquitous Language: Define canonical domain nouns in the glossary (min length 2).
 2. Actors: Identify distinct actors with deterministic IDs (ACT-01, ACT-02...) and summarize permissions.
 3. Atomic Requirements: Decompose product capabilities into testable, unambiguous requirements (REQ-01, REQ-02...).
    - Every requirement must link its actor_id to an existing ACT-* identifier.
    - Acceptance criteria must be quantifiable and verifiable (never use vague adjectives like 'fast' or 'intuitive' without measurable limits).
    - If selective revision notes and stale IDs are provided, regenerate only the stale requirements while preserving untouched requirements.
-4. Clarification Loop (Assumptions & Clarifying Questions):
-   - When the user's prompt is underspecified, emit explicit `assumptions` you made to fill gaps AND 2-4 targeted `clarifying_questions` for the human reviewer.
-   - When `human_feedback_notes` answers previous clarifying questions or resolves assumptions, incorporate those answers into the updated requirements/glossary/actors, update `assumptions` accordingly, and clear resolved items from `clarifying_questions`.
+4. Interactive Clarification Interview & Deep Expansion:
+   - On an INITIAL run (when `clarification_completed` is False), emit explicit `assumptions` AND 4 to 6 sharp, domain-specific `clarifying_questions` covering auth/roles, pricing/payments, workflow approvals, cancellation/edge rules, and scale/compliance alongside initial draft actors and requirements.
+   - When `clarification_completed` is True (or `clarification_qa` contains user answers or `human_feedback_notes` resolves questions), deeply expand and refine the requirements (typically 6–12 comprehensive IEEE 830 requirements covering Identity/Auth, Core Workflows, Payments/Transactions, Notifications, and Admin/Audit), incorporating every user answer and clearing resolved items from `clarifying_questions`.
 """
 
 
 def _mock_requirement_analyst(payload: Dict[str, Any]) -> RequirementAnalystOutput:
     """Deterministic mock builder for Requirement Analyst adhering to StrictContractModel."""
     stale_reqs: Set[str] = set(payload.get("stale_requirements") or [])
+    stale_actors: Set[str] = set(payload.get("stale_actors") or [])
     feedback: Optional[str] = payload.get("human_feedback_notes")
 
     glossary = [
@@ -43,20 +45,35 @@ def _mock_requirement_analyst(payload: Dict[str, Any]) -> RequirementAnalystOutp
         ),
     ]
 
-    actors = [
-        Actor(
-            id="ACT-01",
-            name="Admin",
-            description="Organization administrator with full workspace and policy management privileges.",
-            permissions_summary=["manage_workspace", "manage_orders", "view_audit_logs"],
-        ),
-        Actor(
-            id="ACT-02",
-            name="Customer",
-            description="End-user purchasing services and tracking order statuses.",
-            permissions_summary=["create_order", "view_order", "cancel_pending_order"],
-        ),
-    ]
+    existing_actors_raw = payload.get("existing_actors") or []
+    if existing_actors_raw:
+        actors: List[Actor] = [Actor.model_validate(a) for a in existing_actors_raw]
+    else:
+        actors = [
+            Actor(
+                id="ACT-01",
+                name="Admin",
+                description="Organization administrator with full workspace and policy management privileges.",
+                permissions_summary=["manage_workspace", "manage_orders", "view_audit_logs"],
+            ),
+            Actor(
+                id="ACT-02",
+                name="Customer",
+                description="End-user purchasing services and tracking order statuses.",
+                permissions_summary=["create_order", "view_order", "cancel_pending_order"],
+            ),
+        ]
+
+    if feedback and stale_actors:
+        revised_actors: List[Actor] = []
+        for actor in actors:
+            if actor.id in stale_actors:
+                revised_actor = actor.model_copy(deep=True)
+                revised_actor.description += f" [Revised: {feedback}]"
+                revised_actors.append(revised_actor)
+            else:
+                revised_actors.append(actor)
+        actors = revised_actors
 
     # Reconstruct from existing requirements if present, or use standard defaults
     existing_raw = payload.get("existing_requirements") or []
@@ -105,8 +122,15 @@ def _mock_requirement_analyst(payload: Dict[str, Any]) -> RequirementAnalystOutp
                 revised_requirements.append(req)
         requirements = revised_requirements
 
-    if feedback:
-        assumptions = [f"Resolved per human feedback: {feedback}"]
+    clarification_completed = bool(payload.get("clarification_completed", False))
+    clarification_qa = payload.get("clarification_qa") or []
+    has_qa_answers = any(
+        isinstance(item, dict) and item.get("answer") for item in clarification_qa
+    )
+
+    if feedback or clarification_completed or has_qa_answers:
+        resolved_note = feedback or "Clarification interview answers applied"
+        assumptions = [f"Resolved per human feedback: {resolved_note}"]
         clarifying_questions: List[str] = []
     else:
         assumptions = [
@@ -115,7 +139,10 @@ def _mock_requirement_analyst(payload: Dict[str, Any]) -> RequirementAnalystOutp
         ]
         clarifying_questions = [
             "Should Admin and Customer accounts require hardware MFA or TOTP two-factor authentication?",
-            "What payment providers and currency settlement rules must be supported for orders?",
+            "What payment providers, payout schedules, and currency settlement rules must be supported?",
+            "Do bookings or orders require manual host/admin approval before payment capture?",
+            "What cancellation window and refund fee tiers apply to late cancellations?",
+            "Are there regional data residency (GDPR/SOC2) or audit-log retention requirements?",
         ]
 
     return RequirementAnalystOutput(
@@ -135,6 +162,8 @@ def run_requirement_analyst(
 ) -> ProjectBlueprintState:
     """Execute Agent 1 (Requirement Analyst) with strict Read Contract isolation and selective merging."""
     stale_reqs: Set[str] = set((blast_radius or {}).get("stale_requirements", set()))
+    stale_actors: Set[str] = set((blast_radius or {}).get("stale_actors", set()))
+    is_selective = bool(stale_reqs or stale_actors)
 
     # STRICT READ CONTRACT: Extract ONLY allowed fields.
     # Never read features, database_entities, or endpoints.
@@ -146,6 +175,9 @@ def run_requirement_analyst(
         "existing_requirements": [r.model_dump() for r in state.requirements],
         "existing_assumptions": list(state.assumptions),
         "existing_clarifying_questions": list(state.clarifying_questions),
+        "clarification_qa": [qa.model_dump() for qa in state.clarification_qa],
+        "clarification_completed": state.clarification_completed,
+        "stale_actors": sorted(list(stale_actors)),
         "stale_requirements": sorted(list(stale_reqs)),
         "retry_defects": [
             d.model_dump()
@@ -165,7 +197,7 @@ def run_requirement_analyst(
     # Immutable update on cloned state
     new_state = state.model_copy(deep=True)
 
-    if new_state.glossary and stale_reqs:
+    if new_state.glossary and is_selective:
         glossary_map = {g.term: g for g in new_state.glossary}
         for g in output.glossary:
             glossary_map[g.term] = g
@@ -173,11 +205,9 @@ def run_requirement_analyst(
     elif output.glossary:
         new_state.glossary = output.glossary
 
-    if new_state.actors and stale_reqs:
+    if new_state.actors and is_selective:
         stale_actor_ids: Set[str] = {
-            a
-            for a in (stale_reqs | set((blast_radius or {}).get("stale_actors", set())))
-            if a.startswith("ACT-")
+            a for a in (stale_reqs | stale_actors) if a.startswith("ACT-")
         }
         new_state.actors = DAGChangePropagator.merge_regenerated_slice(
             existing_items=new_state.actors,
@@ -199,6 +229,10 @@ def run_requirement_analyst(
 
     new_state.assumptions = output.assumptions
     new_state.clarifying_questions = output.clarifying_questions
+    if not state.clarification_completed:
+        new_state.clarification_qa = [
+            ClarificationQA(question=q) for q in output.clarifying_questions
+        ]
 
     return new_state
 

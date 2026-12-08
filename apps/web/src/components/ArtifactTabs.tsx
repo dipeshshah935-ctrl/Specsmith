@@ -2,7 +2,9 @@ import { useMemo, useState } from "react";
 import {
   ArrowRight,
   BookOpen,
+  Check,
   CheckSquare,
+  Copy,
   Database,
   FileText,
   HelpCircle,
@@ -11,6 +13,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import type {
+  DatabaseEntity,
   DTOField,
   Feature,
   HTTPMethod,
@@ -31,11 +34,14 @@ function RevisionCheckbox({
   id,
   selectedIds,
   onToggle,
+  hidden = false,
 }: {
   id: string;
   selectedIds: string[];
   onToggle: (id: string) => void;
+  hidden?: boolean;
 }) {
+  if (hidden) return null;
   const checked = selectedIds.includes(id);
   return (
     <label className="inline-flex items-center gap-1.5 cursor-pointer select-none rounded-md border border-slate-700 bg-slate-900/80 px-2 py-1 text-xs text-slate-300 hover:border-indigo-500/50">
@@ -48,6 +54,85 @@ function RevisionCheckbox({
       <span>Select for Revision</span>
     </label>
   );
+}
+
+function CopyCodeBlock({ title, code }: { title: string; code: string }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // Clipboard unavailable in non-HTTPS test context
+    }
+  };
+
+  return (
+    <div className="rounded-lg border border-slate-800 bg-slate-950 overflow-hidden">
+      <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900/80 px-3 py-1.5">
+        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          {title}
+        </span>
+        <button
+          type="button"
+          onClick={() => void handleCopy()}
+          className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-slate-300 hover:bg-slate-800"
+        >
+          {copied ? (
+            <>
+              <Check className="h-3 w-3 text-emerald-400" />
+              <span className="text-emerald-300">Copied</span>
+            </>
+          ) : (
+            <>
+              <Copy className="h-3 w-3" />
+              <span>Copy</span>
+            </>
+          )}
+        </button>
+      </div>
+      <pre className="max-h-64 overflow-auto p-3 font-mono text-[11px] leading-relaxed text-slate-200">
+        {code}
+      </pre>
+    </div>
+  );
+}
+
+function buildPostgresDDL(tbl: DatabaseEntity): string {
+  const lines: string[] = [];
+  for (const col of tbl.columns) {
+    const parts = [`  ${col.name} ${col.data_type}`];
+    if (col.is_primary_key) parts.push("PRIMARY KEY");
+    if (!col.is_nullable && !col.is_primary_key) parts.push("NOT NULL");
+    if (col.is_unique && !col.is_primary_key) parts.push("UNIQUE");
+    lines.push(parts.join(" "));
+  }
+  for (const rel of tbl.relationships) {
+    lines.push(
+      `  FOREIGN KEY (${rel.foreign_key_column}) REFERENCES ${rel.references_entity}(${rel.references_column}) ON DELETE ${rel.on_delete}`
+    );
+  }
+  const createStmt = `CREATE TABLE ${tbl.table_name} (\n${lines.join(",\n")}\n);`;
+  const indexStmts = tbl.indexes
+    .filter((idx) => idx !== "id")
+    .map(
+      (idx) =>
+        `CREATE INDEX idx_${tbl.table_name}_${idx.replace(/[^a-zA-Z0-9_]/g, "_")} ON ${tbl.table_name} (${idx});`
+    );
+  return indexStmts.length > 0
+    ? `${createStmt}\n\n${indexStmts.join("\n")}`
+    : createStmt;
+}
+
+function formatJsonString(raw: string | null | undefined, fallback: string): string {
+  if (!raw || !raw.trim()) return fallback;
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2);
+  } catch {
+    return raw;
+  }
 }
 
 function priorityBadge(priority: Priority) {
@@ -123,6 +208,7 @@ export function ArtifactTabs({
   onCopyClarificationsToNotes,
 }: ArtifactTabsProps) {
   const [activeTab, setActiveTab] = useState<TabKey>("glossary");
+  const isCompleted = state.current_phase === "COMPLETED";
 
   const featuresByModule = useMemo(() => {
     const groups: Record<string, Feature[]> = {};
@@ -286,6 +372,7 @@ export function ArtifactTabs({
                           id={actor.id}
                           selectedIds={selectedIds}
                           onToggle={onToggleSelectId}
+                          hidden={isCompleted}
                         />
                       </div>
                       <p className="text-xs text-slate-300">{actor.description}</p>
@@ -366,6 +453,7 @@ export function ArtifactTabs({
                       id={req.id}
                       selectedIds={selectedIds}
                       onToggle={onToggleSelectId}
+                      hidden={isCompleted}
                     />
                   </div>
                   <p className="text-xs text-slate-300">{req.description}</p>
@@ -428,6 +516,7 @@ export function ArtifactTabs({
                             id={feat.id}
                             selectedIds={selectedIds}
                             onToggle={onToggleSelectId}
+                            hidden={isCompleted}
                           />
                         </div>
 
@@ -529,6 +618,7 @@ export function ArtifactTabs({
                       id={tbl.id}
                       selectedIds={selectedIds}
                       onToggle={onToggleSelectId}
+                      hidden={isCompleted}
                     />
                   </div>
 
@@ -608,6 +698,25 @@ export function ArtifactTabs({
                       ))}
                     </div>
                   )}
+
+                  <div className="pt-2 space-y-2">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-indigo-300">
+                      Storage Format: SQL DDL &amp; Sample JSON
+                    </div>
+                    <div className="grid gap-3 lg:grid-cols-2">
+                      <CopyCodeBlock
+                        title="PostgreSQL DDL"
+                        code={buildPostgresDDL(tbl)}
+                      />
+                      <CopyCodeBlock
+                        title="Sample Stored Record (JSON)"
+                        code={formatJsonString(
+                          tbl.sample_document_json,
+                          "{\n  \"note\": \"No sample document provided\"\n}"
+                        )}
+                      />
+                    </div>
+                  </div>
                 </div>
               ))
             )}
@@ -652,6 +761,7 @@ export function ArtifactTabs({
                       id={ep.id}
                       selectedIds={selectedIds}
                       onToggle={onToggleSelectId}
+                      hidden={isCompleted}
                     />
                   </div>
 
@@ -695,6 +805,23 @@ export function ArtifactTabs({
                     title="Response DTO Schema"
                     fields={ep.response_dto_schema}
                   />
+
+                  {(ep.request_example_json || ep.response_example_json) && (
+                    <div className="grid gap-3 pt-2 lg:grid-cols-2">
+                      {ep.request_example_json && (
+                        <CopyCodeBlock
+                          title="Request JSON Payload"
+                          code={formatJsonString(ep.request_example_json, "{}")}
+                        />
+                      )}
+                      {ep.response_example_json && (
+                        <CopyCodeBlock
+                          title="Response JSON Payload"
+                          code={formatJsonString(ep.response_example_json, "{}")}
+                        />
+                      )}
+                    </div>
+                  )}
                 </div>
               ))
             )}

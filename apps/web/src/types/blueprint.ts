@@ -1,4 +1,5 @@
 export type ProjectPhase =
+  | "CLARIFICATION_INTERVIEW"
   | "DISCOVERY"
   | "GATE_1_REVIEW"
   | "ARCHITECTURE"
@@ -18,6 +19,11 @@ export type OnDeleteAction = "RESTRICT" | "CASCADE" | "SET NULL";
 export interface GlossaryTerm {
   term: string;
   definition: string;
+}
+
+export interface ClarificationQA {
+  question: string;
+  answer?: string | null;
 }
 
 export interface Actor {
@@ -77,6 +83,7 @@ export interface DatabaseEntity {
   columns: ColumnDefinition[];
   relationships: EntityRelationship[];
   indexes: string[];
+  sample_document_json?: string | null;
 }
 
 export interface DTOField {
@@ -96,6 +103,8 @@ export interface EndpointSpec {
   is_idempotent: boolean;
   request_dto_schema?: DTOField[] | null;
   response_dto_schema: DTOField[];
+  request_example_json?: string | null;
+  response_example_json?: string | null;
   error_codes: number[];
 }
 
@@ -126,6 +135,8 @@ export interface ProjectBlueprintState {
   requirements: Requirement[];
   assumptions: string[];
   clarifying_questions: string[];
+  clarification_qa: ClarificationQA[];
+  clarification_completed: boolean;
   features: Feature[];
   database_entities: DatabaseEntity[];
   endpoints: EndpointSpec[];
@@ -138,12 +149,13 @@ export interface ProjectRecord {
   _id?: string;
   projectId: string;
   title: string;
-  userInitialPrompt: string;
+  userInitialPrompt?: string;
   currentPhase: ProjectPhase | string;
   currentVersion: number;
   activeCheckpoint: string | null;
-  latestState: ProjectBlueprintState;
-  versions: ProjectBlueprintState[];
+  jobStatus?: "RUNNING" | "PAUSED_AT_CHECKPOINT" | "COMPLETED" | "FAILED";
+  latestState?: ProjectBlueprintState;
+  versions?: ProjectBlueprintState[];
   createdAt?: string;
   updatedAt?: string;
 }
